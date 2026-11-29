@@ -329,6 +329,22 @@
    return 0;
  }
  
+@@ -352,7 +370,14 @@
+ }
+ #endif
+ int stun_msg_is_valid(uint8_t* buf, size_t size, char* password) {
+-  StunMessage msg;
++  if (size < 52 || size > STUN_ATTR_BUF_SIZE || stun_probe(buf, size)) return -1;
++  StunAttribute *fingerprint_attr = (StunAttribute *)(buf + size - 8);
++  StunAttribute *integrity_attr = (StunAttribute *)(buf + size - 32);
++  if (ntohs(fingerprint_attr->type) != STUN_ATTR_TYPE_FINGERPRINT ||
++      ntohs(fingerprint_attr->length) != 4 ||
++      ntohs(integrity_attr->type) != STUN_ATTR_TYPE_MESSAGE_INTEGRITY ||
++      ntohs(integrity_attr->length) != 20) return -1;
++  StunMessage msg = {0};
+ 
+   memcpy(msg.buf, buf, size);
+ 
 --- a/src/rtp.c
 +++ b/src/rtp.c
 @@ -48,113 +48,50 @@

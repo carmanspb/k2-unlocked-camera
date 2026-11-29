@@ -161,3 +161,10 @@ int source_read(CameraSource* s, uint8_t* out, size_t cap) {
   if (ctl(s->fd, VIDIOC_QBUF, &b) < 0) return -1;
   return (int)n;
 }
+
+void source_keyframe(CameraSource* s) {
+  if (s->fd < 0) return;
+  struct v4l2_control control = {.id = V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, .value = 1};
+  int result = ctl(s->fd, VIDIOC_S_CTRL, &control);
+  (void)result;  // UVC devices may use periodic IDRs instead of this control.
+}

@@ -62,6 +62,7 @@ static int test_stun(void) {
   p[6] = 0xa4;
   p[7] = 0x42;
   CHECK(stun_probe(p, 20) == 0);
+  CHECK(stun_msg_is_valid(p, 20, "test") != 0);
   CHECK(stun_probe(p, 19) != 0);
   CHECK(stun_probe(p, 24) != 0);
   p[3] = 8;

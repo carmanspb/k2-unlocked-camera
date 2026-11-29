@@ -11,13 +11,14 @@ const option = (name, fallback) => {
     return i < 0 ? fallback : args[i + 1];
 };
 const base = new URL(option('--url', 'http://127.0.0.1:1984/'));
-if (base.protocol !== 'http:' || base.hostname !== '127.0.0.1') {
-    throw new Error('Browser QA requires an explicit loopback HTTP service');
+if (base.protocol !== 'http:' || (base.hostname !== '127.0.0.1' && !args.includes('--allow-network'))) {
+    throw new Error('Use loopback, or --allow-network for an explicitly authorized camera service');
 }
 const source = option('--source', 'chamber');
 const chrome = option('--chrome', 'google-chrome');
 const changing = args.includes('--expect-changing-frames');
 const holdSeconds = Number(option('--hold-seconds', '0'));
+const httpMode = args.includes('--http');
 const clients = Number(option('--clients', '4'));
 if (!Number.isInteger(holdSeconds) || holdSeconds < 0 || holdSeconds > 30 ||
     !Number.isInteger(clients) || clients < 1 || clients > 4) {
@@ -81,7 +82,7 @@ try {
         if (ready.result.value === 'complete') break;
         await wait(100);
     }
-    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients})})`;
+    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode})})`;
     const result = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'Browser test failed');
     console.log(JSON.stringify(result.result.value));
@@ -122,10 +123,11 @@ async function browserCheck(base, source, changing, options = {}) {
         const endpoint = new URL('api/ws', base);
         endpoint.protocol = 'ws:';
         endpoint.searchParams.set('src', source);
-        const ws = new WebSocket(endpoint);
+        const ws = options.httpMode ? null : new WebSocket(endpoint);
         const peer = {pc, ws, video, error: null};
         peers.push(peer);
         const transceiver = pc.addTransceiver('video', {direction: 'recvonly'});
+        if (peers.length % 2 === 0) pc.addTransceiver('audio', {direction: 'recvonly'});
         const codecs = RTCRtpReceiver.getCapabilities('video').codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264');
         if (!codecs.length) throw new Error('Chrome has no H.264 decoder');
         transceiver.setCodecPreferences(codecs);
@@ -134,7 +136,7 @@ async function browserCheck(base, source, changing, options = {}) {
             video.play().catch(error => { peer.error = error.message; });
         };
         const candidates = [];
-        ws.onmessage = async event => {
+        if (ws) ws.onmessage = async event => {
             try {
                 const message = JSON.parse(event.data);
                 if (message.type === 'error') throw new Error(message.value);
@@ -148,10 +150,24 @@ async function browserCheck(base, source, changing, options = {}) {
                 }
             } catch (error) { peer.error = error.message; }
         };
-        await until(() => ws.readyState === WebSocket.OPEN, 'signaling socket');
+        if (ws) await until(() => ws.readyState === WebSocket.OPEN, 'signaling socket');
+        pc.onicecandidate = e => {
+            if (e.candidate && ws?.readyState === WebSocket.OPEN)
+                ws.send(JSON.stringify({type: 'webrtc/candidate', value: e.candidate.candidate}));
+        };
         await pc.setLocalDescription(await pc.createOffer());
-        await until(() => pc.iceGatheringState === 'complete', 'ICE gathering');
-        ws.send(JSON.stringify({type: 'webrtc/offer', value: pc.localDescription.sdp}));
+        if (options.httpMode) {
+            await until(() => pc.iceGatheringState === 'complete', 'ICE gathering');
+            const response = await fetch(new URL('api/webrtc?src=' + source, base), {
+                method: 'POST', headers: {'Content-Type': 'application/sdp'}, body: pc.localDescription.sdp
+            });
+            if (!response.ok) throw new Error('HTTP SDP status ' + response.status);
+            peer.resource = new URL(response.headers.get('Location'), base).href;
+            await pc.setRemoteDescription({type:'answer', sdp:await response.text()});
+        } else {
+            // Fluidd sends the offer immediately and trickles candidates afterward.
+            ws.send(JSON.stringify({type: 'webrtc/offer', value: pc.localDescription.sdp}));
+        }
         try { await decoded(peer, 8); } catch (error) {
             const reports = [...(await pc.getStats()).values()];
             throw new Error(error.message + ' ' + JSON.stringify({connection:pc.connectionState, ice:pc.iceConnectionState,  transport:reports.filter(r=>r.type==='transport').map(r=>({dtls:r.dtlsState,bytes:r.bytesReceived})), inbound:reports.filter(r=>r.type==='inbound-rtp').map(r=>({frames:r.framesDecoded,packets:r.packetsReceived}))}));
@@ -176,8 +192,12 @@ async function browserCheck(base, source, changing, options = {}) {
             return count >= minimum && peer.video.videoWidth > 0 && !peer.video.paused ? count : 0;
         }, 'H.264 browser decoding');
     }
-    function close(peer) {
-        peer.ws.close();
+    async function close(peer) {
+        peer.ws?.close();
+        if (peer.resource) {
+            await fetch(peer.resource, {method:'DELETE'});
+            peer.resource = null;
+        }
         peer.pc.close();
         peer.video.srcObject = null;
         peer.video.remove();
@@ -228,6 +248,10 @@ async function browserCheck(base, source, changing, options = {}) {
         const current = state[source];
         const active = current.producers;
         if (active.length !== 1 || current.consumers.length !== 4) throw new Error('Four viewers did not share one producer');
+        const rejected = await fetch(new URL('api/webrtc?src=' + source, base), {
+            method:'POST', body:peers[0].pc.localDescription.sdp
+        });
+        if (rejected.status !== 503) throw new Error('Fifth viewer was not rejected');
         const first = await snapshot();
         await pause(1100);
         const second = await snapshot();
@@ -235,16 +259,16 @@ async function browserCheck(base, source, changing, options = {}) {
             throw new Error('Generated scene snapshots did not change');
         }
         const decodedFrames = await Promise.all(peers.map(frames));
-        close(peers[0]);
+        await close(peers[0]);
         const remaining = peers.slice(1);
         for (let i = 0; i < remaining.length; i++) await decoded(remaining[i], decodedFrames[i + 1] + 5);
         const replacement = await connect();
-        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1,
+        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1, viewer_limit: true, signaling: options.httpMode ? 'http' : 'websocket',
             decoded_frames: decodedFrames, late_join: true, reconnect: true,
             snapshot_ms: [first.milliseconds, second.milliseconds],
             replacement_frames: await frames(replacement)};
         return result;
     } finally {
-        for (const peer of peers) close(peer);
+        await Promise.all(peers.map(close));
     }
 }

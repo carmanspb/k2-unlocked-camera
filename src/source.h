@@ -19,6 +19,7 @@ uint64_t monotonic_ms(void);
 int source_open(CameraSource*, const char* device, const char* fixture, unsigned, unsigned,
                 unsigned);
 void source_close(CameraSource*);
+void source_keyframe(CameraSource*);
 // Copies one access unit; zero means not ready, negative means capture error.
 int source_read(CameraSource*, uint8_t*, size_t);
 int h264_has(const uint8_t*, size_t, unsigned type);
