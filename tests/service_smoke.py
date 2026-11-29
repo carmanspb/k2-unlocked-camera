@@ -88,7 +88,7 @@ def main():
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)
                     assert capabilities["version"] == 1 and capabilities["answerer"]
-                    assert not capabilities["offerer"] and not capabilities["local_turn"]
+                    assert not capabilities["offerer"] and capabilities["local_turn"] and capabilities["ice_config_version"] == 1
                 # An idle signaling connection must expire without retaining a worker.
                 with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:
                     idle.sendall(b"GET /api/ws?src=chamber HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
@@ -120,10 +120,35 @@ def main():
                 wait(lambda: not status()["viewers"] and not status()["capture_active"], "RTSP capture release")
                 if args.browser:
                     browser = pathlib.Path(__file__).with_name("browser-smoke.mjs")
-                    for mode in ([], ["--http"], ["--bridge"]):
+                    for mode in ([], ["--http"], ["--bridge"], ["--bridge", "--ice"]):
                         subprocess.run(["node", str(browser), "--url", base,
                                         "--expect-changing-frames", *mode], check=True, timeout=60)
                         wait(lambda: not status()["viewers"] and not status()["capture_active"], "browser capture release")
+                    # Prove camera-side TURN media, not just successful allocation.
+                    relay = subprocess.Popen([str(binary.with_name("turn-fixture"))],
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                    try:
+                        relay_port = int(relay.stdout.readline())
+                        ice_config = root / "ice.json"
+                        ice_config.write_text(json.dumps({
+                            "iceTransportPolicy": "relay",
+                            "iceServers": [{"urls": [f"stun:127.0.0.1:{relay_port}",
+                                                      f"turn:127.0.0.1:{relay_port}?transport=udp"],
+                                            "username": "fixture-user", "credential": "fixture-password"}]
+                        }))
+                        subprocess.run(["node", str(browser), "--url", base, "--bridge", "--ice-config", str(ice_config),
+                                        "--relay-only", "--hold-seconds", "6", "--clients", "4"], check=True, timeout=60)
+                        wait(lambda: not status()["viewers"] and not status()["capture_active"], "relay capture release")
+                        invalid = json.loads(ice_config.read_text())
+                        invalid["iceServers"][0]["credential"] = "incorrect-fixture-password"
+                        ice_config.write_text(json.dumps(invalid))
+                        subprocess.run(["node", str(browser), "--url", base, "--bridge", "--ice-config", str(ice_config),
+                                        "--relay-only", "--expect-ice-failure"], check=True, timeout=60)
+                        wait(lambda: not status()["viewers"] and not status()["capture_active"], "invalid TURN capture release")
+                    finally:
+                        relay.communicate("\n", timeout=15)
+                        if relay.returncode:
+                            raise RuntimeError("TURN fixture failed")
                     subprocess.run(["node", str(browser), "--url", base, "--hold-seconds", "3", "--clients", "4"], check=True, timeout=60)
                     wait(lambda: not status()["viewers"] and not status()["capture_active"], "rate-check capture release")
                 print(json.dumps({"native": True, "idle_capture_released": True,

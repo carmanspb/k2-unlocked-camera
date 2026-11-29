@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "h264_cache.h"
+#include "ice_transport.h"
 #include "rtp.h"
 #include "service_config.h"
 #include "signaling.h"
@@ -126,7 +127,38 @@ static int test_candidates(void) {
   CHECK(signaling_candidate("garbage") < 0);
   return 0;
 }
+static int test_ice_config(void) {
+  K2IceConfig config;
+  const char* valid[] = {
+      "{\"iceServers\":[]}", "{\"iceServers\":[{\"urls\":\"stun:127.0.0.1:3478\"}]}",
+      "{\"iceServers\":[{\"urls\":[\"turn:127.0.0.1:3478?transport=udp\",\"turn:127.0.0.1:3478?"
+      "transport=tcp\"],\"username\":\"fixture\",\"credential\":\"fixture\"}]}"};
+  for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+    cJSON* value = cJSON_Parse(valid[i]);
+    CHECK(value);
+    CHECK(!k2_ice_config(&config, value));
+    cJSON_Delete(value);
+  }
+  CHECK(config.turn_count == 1 && config.turn[0].port == 3478);
+  const char* invalid[] = {"{}",
+                           "{\"iceServers\":{}}",
+                           "{\"iceServers\":[],\"jwtToken\":\"fixture\"}",
+                           "{\"iceServers\":[{\"urls\":\"turn:127.0.0.1\"}]}",
+                           "{\"iceServers\":[{\"urls\":\"stun:127.0.0.1:65536\"}]}",
+                           "{\"iceServers\":[{\"urls\":\"stun:127.0.0.1:4294967297\"}]}",
+                           "{\"iceServers\":[{\"urls\":\"stun:user@host\"}]}",
+                           "{\"iceServers\":[{\"urls\":\"turns:127.0.0.1\",\"username\":"
+                           "\"fixture\",\"credential\":\"fixture\"}]}"};
+  for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    cJSON* value = cJSON_Parse(invalid[i]);
+    CHECK(value);
+    CHECK(k2_ice_config(&config, value) < 0);
+    cJSON_Delete(value);
+  }
+  return 0;
+}
 int main(void) {
+  CHECK(!test_ice_config());
   CHECK(!test_candidates());
   CHECK(!test_packets());
   CHECK(!test_stun());

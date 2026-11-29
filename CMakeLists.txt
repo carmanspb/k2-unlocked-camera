@@ -24,6 +24,8 @@ find_program(PATCH_EXECUTABLE patch REQUIRED)
 include(ExternalProject)
 include(CTest)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libjuice-relay.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-ice.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-camera.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-service.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/build-support/civetweb-http.patch")
@@ -42,6 +44,9 @@ execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
   "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-service.patch"
+  WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-ice.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${PEER_SOURCE}/src/config.h" PEER_CONFIG)
 string(REPLACE "#define CONFIG_MTU (1300)" "#define CONFIG_MTU (1400)" PEER_CONFIG "${PEER_CONFIG}")
@@ -139,14 +144,38 @@ add_library(camera_http STATIC "${HTTP_SOURCE}/src/civetweb.c")
 target_include_directories(camera_http PUBLIC third_party/civetweb/include)
 target_compile_definitions(camera_http PRIVATE NO_SSL NO_CGI NO_CACHING USE_WEBSOCKET NO_FILES NO_SSI)
 target_link_libraries(camera_http PUBLIC pthread ${CMAKE_DL_LIBS})
-add_library(camera_service_core STATIC src/source.c src/service_config.c src/signaling.c src/h264_cache.c src/snapshot.c src/rtsp_server.c)
+set(NO_TESTS ON CACHE BOOL "Disable libjuice examples/tests" FORCE)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+  set(NO_SERVER OFF CACHE BOOL "Allow private relay fixtures" FORCE)
+else()
+  set(NO_SERVER ON CACHE BOOL "Exclude relay server from production builds" FORCE)
+endif()
+set(JUICE_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/libjuice-source")
+file(REMOVE_RECURSE "${JUICE_SOURCE}")
+file(MAKE_DIRECTORY "${JUICE_SOURCE}")
+file(COPY third_party/libjuice/src third_party/libjuice/include third_party/libjuice/cmake
+  third_party/libjuice/CMakeLists.txt third_party/libjuice/LICENSE DESTINATION "${JUICE_SOURCE}")
+execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libjuice-relay.patch"
+  WORKING_DIRECTORY "${JUICE_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
+add_subdirectory("${JUICE_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/libjuice-build" EXCLUDE_FROM_ALL)
+target_compile_options(juice-static PRIVATE -ffunction-sections -fdata-sections)
+# Both pinned C dependencies expose generic internal symbols; namespace collisions
+# at compilation without modifying either upstream source checkout.
+target_compile_definitions(juice-static PRIVATE
+  addr_set_port=k2juice_addr_set_port addr_to_string=k2juice_addr_to_string agent_create=k2juice_agent_create
+  agent_destroy=k2juice_agent_destroy agent_get_local_description=k2juice_agent_get_local_description
+  agent_send=k2juice_agent_send agent_update_candidate_pairs=k2juice_agent_update_candidate_pairs
+  agent_set_remote_description=k2juice_agent_set_remote_description)
+add_library(camera_service_core STATIC src/ice_transport.c src/source.c src/service_config.c src/signaling.c src/h264_cache.c src/snapshot.c src/rtsp_server.c)
 target_compile_options(camera_service_core PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(camera_service_core PUBLIC camera_json camera_peer m)
+target_link_libraries(camera_service_core PUBLIC camera_json camera_peer juice-static m)
 
 execute_process(COMMAND git describe --always --dirty
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   OUTPUT_VARIABLE K2_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE)
 add_executable(k2-camera src/service.c)
+target_link_options(k2-camera PRIVATE -Wl,--gc-sections)
 target_compile_options(k2-camera PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(k2-camera PRIVATE K2_REVISION="${K2_REVISION}")
 if(K2_SRTP_OPENSSL)
@@ -160,6 +189,13 @@ if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
 endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(ice-transport-test tests/ice_transport_test.c)
+  target_include_directories(ice-transport-test PRIVATE src)
+  target_link_libraries(ice-transport-test PRIVATE camera_service_core)
+  add_test(NAME ice-transport COMMAND ice-transport-test)
+  set_tests_properties(ice-transport PROPERTIES TIMEOUT 25)
+  add_executable(turn-fixture tests/turn_fixture.c)
+  target_link_libraries(turn-fixture PRIVATE juice-static)
   add_executable(service-core-test tests/service_core_test.c)
   target_include_directories(service-core-test PRIVATE src)
   target_compile_options(service-core-test PRIVATE -Wall -Wextra -Werror)

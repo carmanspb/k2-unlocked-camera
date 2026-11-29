@@ -19,7 +19,7 @@ The native LAN result covers three runs; the stock LAN reference covers one. See
 
 ## Development
 
-The native service uses [libpeer](https://github.com/sepfy/libpeer) for WebRTC and shares one camera-provided H.264 source across up to four viewers. Capture defaults to 1920×1080 at 15 FPS, with configurable device, resolution and frame rate. Video is forwarded without software encoding; FFmpeg runs only for requested JPEG snapshots.
+The native service uses [libpeer](https://github.com/sepfy/libpeer) for DTLS-SRTP/RTP and [libjuice](https://github.com/paullouisageneau/libjuice) for configured ICE/STUN/TURN sessions. It shares one camera-provided H.264 source across up to four viewers. Capture defaults to 1920×1080 at 15 FPS, with configurable device, resolution and frame rate. Video is forwarded without software encoding; FFmpeg runs only for requested JPEG snapshots.
 
 See [configuration and camera URLs](docs/service.md) for Fluidd, Mainsail and bridge consumers. The original single-viewer benchmark harness remains available as `k2-camera-prototype`.
 
@@ -27,6 +27,6 @@ See [developer guide](docs/development.md) and [service boundaries](docs/design.
 
 ## Credits and license
 
-Thanks to sepfy and the libpeer contributors for the native WebRTC transport. This is an independent project with libpeer pinned as a dependency. Local transport patches are kept separate for review and possible upstream contributions.
+Thanks to sepfy and the libpeer contributors for the native WebRTC transport, and Paul-Louis Ageneau and the libjuice contributors for ICE/STUN/TURN. This is an independent project with libpeer pinned as a dependency. Local transport patches are kept separate for review and possible upstream contributions.
 
 Our code is [MIT licensed](LICENSE). Dependencies retain their original licenses and notices; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

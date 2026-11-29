@@ -1,0 +1,101 @@
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -34,6 +34,11 @@
+ typedef struct Agent Agent;
+ 
+ struct Agent {
++  void* external_data;
++  int external_fd;
++  int (*external_send)(void*, const uint8_t*, int);
++  int (*external_recv)(void*, uint8_t*, int);
++  int (*external_ready)(void*);
+   char remote_ufrag[ICE_UFRAG_LENGTH + 1];
+   char remote_upwd[ICE_UPWD_LENGTH + 1];
+ 
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -304,6 +304,7 @@
+ }
+ 
+ int agent_send(Agent* agent, const uint8_t* buf, int len) {
++  if (agent->external_data) return agent->external_send(agent->external_data, buf, len);
+   return agent_socket_send(agent, &agent->nominated_pair->remote->addr, buf, len);
+ }
+ 
+@@ -344,6 +345,10 @@
+ }
+ 
+ int agent_send_binding_request(Agent* agent) {
++  if (agent->external_data) {
++    agent->binding_request_sent_time = ports_get_epoch_time();
++    return 0; // The external ICE agent owns consent and relay refresh.
++  }
+   StunMessage msg;
+   StunHeader* header;
+   int ret;
+@@ -417,6 +422,7 @@
+ }
+ 
+ int agent_recv(Agent* agent, uint8_t* buf, int len) {
++  if (agent->external_data) return agent->external_recv(agent->external_data, buf, len);
+   int ret = -1;
+   StunMessage stun_msg;
+   Address addr;
+@@ -511,6 +517,13 @@
+ }
+ 
+ int agent_connectivity_check(Agent* agent) {
++  if (agent->external_data) {
++    if (agent->external_ready(agent->external_data) > 0) {
++      agent->selected_pair = agent->nominated_pair = &agent->candidate_pairs[0];
++      return 0;
++    }
++    return -1;
++  }
+   if (agent->mode == AGENT_MODE_CONTROLLED) {
+     uint8_t packet[1400];
+     agent_recv(agent, packet, sizeof(packet));
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -286,6 +286,10 @@
+ }
+ 
+ int peer_connection_loop(PeerConnection* pc) {
++  if (pc->agent.external_data && pc->agent.external_ready(pc->agent.external_data) < 0) {
++    STATE_CHANGED(pc, PEER_CONNECTION_FAILED);
++    return -1;
++  }
+   uint32_t ssrc = 0;
+   memset(pc->agent_buf, 0, sizeof(pc->agent_buf));
+   pc->agent_ret = -1;
+@@ -623,7 +627,7 @@
+ }
+ 
+ // Isolated test hook: integrate the IPv4 ICE socket with camera polling.
+-int k2_peer_socket_fd(PeerConnection* pc) { return pc->agent.udp_sockets[0].fd; }
++int k2_peer_socket_fd(PeerConnection* pc) { return pc->agent.external_data ? pc->agent.external_fd : pc->agent.udp_sockets[0].fd; }
+ 
+ // Service adapters: called with the application's transport mutex held.
+ const char *k2_peer_answer_transport(PeerConnection *pc, const char *remote,
+@@ -650,3 +654,21 @@
+   peer_connection_set_remote_description(pc, remote, SDP_TYPE_OFFER);
+   return peer_connection_create_sdp(pc, SDP_TYPE_OFFER);
+ }
++
++// External transport does not own DTLS, SRTP, RTP or the peer lifecycle.
++void k2_peer_external_transport(PeerConnection* pc, void* data, int fd,
++                               int (*send)(void*, const uint8_t*, int),
++                               int (*recv)(void*, uint8_t*, int), int (*ready)(void*)) {
++  udp_socket_close(&pc->agent.udp_sockets[0]);
++  udp_socket_close(&pc->agent.udp_sockets[1]);
++  pc->agent.selected_pair = pc->agent.nominated_pair = NULL;
++  pc->agent.external_data = data;
++  pc->agent.external_fd = fd;
++  pc->agent.external_send = send;
++  pc->agent.external_recv = recv;
++  pc->agent.external_ready = ready;
++}
++int k2_peer_ice_ready(PeerConnection* pc) {
++  return pc->agent.external_data ? pc->agent.external_ready(pc->agent.external_data) > 0
++                                 : pc->agent.selected_pair != NULL;
++}

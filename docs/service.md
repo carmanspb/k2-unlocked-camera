@@ -38,7 +38,7 @@ The Creality bridge uses the [local session API](bridge-api.md). RTSP remains av
 - `GET /api/capabilities` reports the session API version, SDP roles and transport capabilities.
 - `GET /api/streams` reports producers and consumers; `GET /api/status` includes implementation, build revision, capture dimensions, frame counter and active viewer count.
 - `POST /api/webrtc?src=chamber` accepts an SDP offer as `application/sdp` and returns a `201` SDP answer with a session `Location`. Send `DELETE` to that location to release it. Inactive sessions also expire through ICE consent checks.
-- `/api/ws?src=chamber` accepts go2rtc-style JSON `webrtc/offer` and `webrtc/candidate` messages and returns `webrtc/answer`. Closing the socket releases its viewer. Authenticated ICE requests establish peer-reflexive endpoints, including browsers using mDNS candidates.
+- `/api/ws?src=chamber` accepts go2rtc-style JSON `webrtc/offer` and `webrtc/candidate` messages and returns `webrtc/answer`. Closing the socket releases its viewer. Bridge clients can configure per-session STUN/TURN and receive gathered candidates; see the session API contract. Authenticated ICE requests establish peer-reflexive endpoints, including browsers using mDNS candidates.
 - RTSP supports OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER and TEARDOWN with interleaved RTP over TCP.
 
 The viewer limit is shared by WebRTC and playing RTSP sessions. Extra HTTP WebRTC requests receive `503`; excess RTSP PLAY requests receive `453`. Slow RTSP readers are disconnected when their bounded output queue fills.

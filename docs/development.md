@@ -72,3 +72,17 @@ It uses temporary loopback ports and generated multislice H.264, checks both sig
 Host builds use libSRTP's OpenSSL backend by default (`K2_SRTP_OPENSSL=ON`), allowing the installed OpenSSL implementation to select CPU-optimized AES/SHA routines. DTLS remains in Mbed TLS and the negotiated SRTP profiles are unchanged.
 
 ARM cross-builds retain the portable backend unless target OpenSSL headers and a target static crypto library are supplied explicitly with `-DK2_SRTP_OPENSSL=ON -DOPENSSL_INCLUDE_DIR=<TARGET_INCLUDE_DIR> -DOPENSSL_CRYPTO_LIBRARY=<TARGET_LIBCRYPTO>`. This prevents accidentally linking host crypto into an ARM executable. Compare target measurements before selecting a firmware backend; PC acceleration does not establish ARM performance.
+
+## Full ICE and TURN
+
+libjuice v1.7.6 is pinned at `9924b454794e00237192c799b7d07d9c7b00af2e` under MPL-2.0. The build copies its sources before applying `build-support/libjuice-relay.patch`, which adds per-agent relay-only policy. Compile definitions namespace eight internal symbols that otherwise collide with libpeer; upstream checkouts remain unchanged. `build-support/libpeer-ice.patch` adds an external ICE transport adapter while retaining libpeer's DTLS-SRTP and RTP implementation.
+
+Configured sessions share one event-driven libjuice polling thread. Incoming DTLS/RTCP crosses a fixed 32-datagram queue and wakes the service through eventfd. Outgoing RTP remains encrypted once and uses the selected ICE transport. No per-packet heap allocation was added to application code. The [bridge API](bridge-api.md) describes configuration, trickled candidates and diagnostics.
+
+CTest now includes a loopback-only bidirectional relay transport check. The generated-video suite starts its own TURN fixture; it requires no internet server or private credentials. Relay fixture mode accounts for Chrome advertising a LAN interface while sending to a loopback relay and asserts the selected relay path. For allocation renewal, run:
+
+```sh
+./build-host/ice-transport-test 550
+```
+
+This uses dummy credentials and counts a successful TURN refresh without printing library diagnostics. Its normal three-second CTest run verifies relayed data exchange. Keep the longer renewal observation separate from the short CI checks. Production executables expose no TURN server listener; the server code is linked only by fixture executables.
