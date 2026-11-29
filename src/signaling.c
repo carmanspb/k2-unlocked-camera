@@ -47,7 +47,8 @@ int signaling_answer(PeerConnection* pc, const char* offer, size_t n, const char
       unsigned offered_port;
       Media* m = &media[count++];
       if (sscanf(line, "m=%15s %u %31s %255[^\r\n]", m->kind, &offered_port, m->protocol,
-                 m->formats) != 4)
+                 m->formats) != 4 ||
+          offered_port > 65535)
         goto fail;
       if (!strcmp(m->kind, "video") && offered_port && video < 0) video = count - 1;
     } else if (!strncmp(line, "a=mid:", 6)) {

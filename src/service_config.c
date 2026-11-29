@@ -68,6 +68,18 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
     cJSON_Delete(o);
     return -1;
   }
+  const cJSON* entry;
+  cJSON_ArrayForEach(entry, o) {
+    const char* keys[] = {"listen", "rtsp_listen", "ice_address", "device",   "ffmpeg",
+                          "width",  "height",      "fps",         "ice_port", "max_viewers"};
+    int known = 0;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+      if (entry->string && !strcmp(entry->string, keys[i])) known = 1;
+    if (!known || cJSON_GetObjectItemCaseSensitive(o, entry->string) != entry) {
+      cJSON_Delete(o);
+      return -1;
+    }
+  }
   int bad = string_value(o, "listen", c->listen, sizeof(c->listen)) ||
             string_value(o, "rtsp_listen", c->rtsp_listen, sizeof(c->rtsp_listen)) ||
             string_value(o, "ice_address", c->ice_address, sizeof(c->ice_address)) ||
