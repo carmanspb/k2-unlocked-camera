@@ -1,0 +1,13 @@
+# Third-party notices
+
+Project code is MIT licensed. Dependencies retain their original copyright and license terms. Source notices remain in the pinned dependency tree; copies of the primary license texts are in `licenses/`. Preserve these notices when distributing a binary. These license selections do not relicense upstream files.
+
+| Component | Pinned revision | License selection / notice |
+| --- | --- | --- |
+| [libpeer](https://github.com/sepfy/libpeer) | `5b849de378545c31d34759a145413846953e1366` | [MIT](licenses/libpeer.txt), copyright sepfy |
+| [libsrtp](https://github.com/cisco/libsrtp) | `90d05bf8980d16e4ac3f16c19b77e296c4bc207b` | [BSD-style license](licenses/libsrtp.txt), copyright Cisco and contributors |
+| [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | `0fe989b6b514192783c469039edd325fd0989806` | [Apache-2.0 option](licenses/mbedtls.txt) of its dual license |
+| [TF-PSA-Crypto](https://github.com/Mbed-TLS/TF-PSA-Crypto) | `29160dd877d29658279fd683b2ae57b320ddcf09` | [Apache-2.0 option](licenses/tf-psa-crypto.txt) of its dual license |
+| [mldsa-native](https://github.com/Mbed-TLS/mldsa-native) | `5772b4f4a0105694b1203abb582273f78fa951b7` | [Per-file terms and alternatives](licenses/mldsa-native.txt); Apache-2.0 selected where offered |
+
+Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries. No release package is produced by the initial prototype build.

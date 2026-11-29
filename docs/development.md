@@ -1,0 +1,46 @@
+# Building and testing
+
+## Requirements
+
+Linux, Git, a C11 compiler, CMake 3.24 or later, Make or Ninja, patch, and Python 3 with `jinja2` and `jsonschema`. ARMv7 cross-builds also need `arm-linux-gnueabihf-gcc`. On Debian/Ubuntu:
+
+```sh
+sudo apt-get install build-essential cmake git patch python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
+```
+
+Fetch the dependency trees used by this project:
+
+```sh
+tools/bootstrap.sh
+```
+
+Configure and build:
+
+```sh
+cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3
+cmake --build build-host --parallel 2
+ctest --test-dir build-host --output-on-failure
+```
+
+Use the Python interpreter that has the required modules installed. Cross-build separately:
+
+```sh
+cmake -S . -B build-armv7 -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_TOOLCHAIN_FILE=cmake/armv7-linux.cmake
+cmake --build build-armv7 --parallel 2
+```
+
+The output is `k2-camera-prototype`. The ARMv7 build links statically to avoid depending on the target root filesystem’s C library version. The help check needs no camera. Cross-compilation does not execute ARM tests. To check formatting, use `clang-format --dry-run --Werror src/camera.c`.
+
+## Prototype interface
+
+`k2-camera-prototype [V4L2_DEVICE]` defaults to `/dev/video2`. It requires native H.264 at 1920×1080 / 15 FPS and rejects a different negotiated mode. It runs for at most 80 seconds. It opens no HTTP API or signaling listener.
+
+A test controller reads a decimal byte length followed by a newline and that many bytes of SDP offer from stdout. It supplies an SDP answer in the same framing on stdin. Diagnostics go to stderr. The controller must supply reachable ICE candidates; automatic browser mDNS resolution is not qualified. The prototype uses the first active network interface unless a prefix is selected at configure time with `-DK2_CAMERA_INTERFACE=<INTERFACE_PREFIX>`.
+
+Use a dedicated test session with exclusive camera access. Camera streaming tests require an available device and task-specific authorization; build checks do not stop or replace deployed services.
+
+## Dependency provenance
+
+libpeer is pinned at `5b849de378545c31d34759a145413846953e1366`. Its nested pins select libsrtp and Mbed TLS; `tools/bootstrap.sh` initializes only those dependency trees. The transport build excludes upstream HTTP/MQTT signaling, examples, cJSON and usrsctp. Upstream source stays unchanged.
+
+`patches/libpeer-camera.patch` applies to a build-directory copy: nonblocking ICE polling, a socket accessor for the camera event loop, and a 15 FPS H.264 RTP clock. The build copy also selects a 1400-byte packet budget, ECDSA and no usrsctp, while a user config header enables DTLS-SRTP in Mbed TLS. Keep reusable upstream changes separate from application code.

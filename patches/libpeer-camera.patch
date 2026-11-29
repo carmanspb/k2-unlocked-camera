@@ -1,0 +1,37 @@
+diff --git a/src/agent.c b/src/agent.c
+index d3a41a2..5149e5f 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -12,7 +12,7 @@
+ #include "stun.h"
+ #include "utils.h"
+ 
+-#define AGENT_POLL_TIMEOUT 1
++#define AGENT_POLL_TIMEOUT 0
+ #define AGENT_CONNCHECK_MAX 1000
+ #define AGENT_CONNCHECK_PERIOD 100
+ #define AGENT_STUN_RECV_MAXTIMES 1000
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 91136de..55ccab4 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -625,3 +625,6 @@ int peer_connection_add_ice_candidate(PeerConnection* pc, char* candidate) {
+   agent->remote_candidates_count++;
+   return 0;
+ }
++
++// Isolated test hook: integrate the IPv4 ICE socket with camera polling.
++int k2_peer_socket_fd(PeerConnection* pc) { return pc->agent.udp_sockets[0].fd; }
+diff --git a/src/rtp.c b/src/rtp.c
+index 21d29f7..808c96d 100644
+--- a/src/rtp.c
++++ b/src/rtp.c
+@@ -183,7 +183,7 @@ void rtp_encoder_init(RtpEncoder* rtp_encoder, MediaCodec codec, RtpOnPacket on_
+     case CODEC_H264:
+       rtp_encoder->type = PT_H264;
+       rtp_encoder->ssrc = SSRC_H264;
+-      rtp_encoder->timestamp_increment = 90000 / 30;  // 30 FPS.
++      rtp_encoder->timestamp_increment = 90000 / 15;  // Prototype: native camera at 15 FPS.
+       rtp_encoder->encode_func = rtp_encoder_encode_h264;
+       break;
+     case CODEC_PCMA:
