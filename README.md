@@ -8,14 +8,14 @@ The goal is low CPU use with one shared H.264 capture source for browser viewers
 
 Prototype measurements on the same two-core ARMv7 platform, with camera-provided H.264 requested at 1080p / 15 FPS. CPU is process usage as a percentage of **one core**, not the whole printer.
 
-| Load | Stock Creality camera + transport | Native C prototype |
+| Implementation | Load | CPU (% of one core) |
 | --- | --- | --- |
-| No viewers | ~0.34% | Not measured |
-| One LAN viewer | 5.41% | **2.93%** median (2.88–3.13%) |
-| One internet/cloud viewer | ~4.47% | Not implemented |
-| Four LAN viewers | Not measured | Not implemented |
+| Stock Creality | No viewers | ~0.34% |
+| Stock Creality | One LAN viewer | 5.41% |
+| Native C prototype | One LAN viewer | **2.93%** median (2.88–3.13%) |
+| Stock Creality | One internet/cloud viewer | ~4.47% |
 
-The native single-viewer result covers three short runs; the stock LAN reference covers one. These are development measurements with different feature sets, not a guarantee for the finished service or every K2 model. See [benchmark conditions](docs/performance.md) for sampling, playback and accounting details.
+The native LAN result covers three runs; the stock LAN reference covers one. See [benchmark conditions](docs/performance.md) for sampling and playback details. Further idle, cloud and multi-viewer comparisons are planned as development progresses.
 
 ## Development
 
