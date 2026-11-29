@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+// Optional browser QA. Node 22+ and Chrome are required; no npm packages.
+import {spawn} from 'node:child_process';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+    const i = args.indexOf(name);
+    return i < 0 ? fallback : args[i + 1];
+};
+const base = new URL(option('--url', 'http://127.0.0.1:1984/'));
+if (base.protocol !== 'http:' || base.hostname !== '127.0.0.1') {
+    throw new Error('Browser QA requires an explicit loopback HTTP service');
+}
+const source = option('--source', 'chamber');
+const chrome = option('--chrome', 'google-chrome');
+const changing = args.includes('--expect-changing-frames');
+const holdSeconds = Number(option('--hold-seconds', '0'));
+const clients = Number(option('--clients', '4'));
+if (!Number.isInteger(holdSeconds) || holdSeconds < 0 || holdSeconds > 30 ||
+    !Number.isInteger(clients) || clients < 1 || clients > 4) {
+    throw new Error('Use --hold-seconds 0..30 and --clients 1..4');
+}
+const profile = await mkdtemp(join(tmpdir(), 'k2-camera-browser-'));
+const proc = spawn(chrome, [
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
+    '--no-default-browser-check', '--disable-background-networking',
+    '--disable-component-update', '--disable-sync', '--no-proxy-server',
+    '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0',
+    `--user-data-dir=${profile}`, 'about:blank',
+], {stdio: ['ignore', 'ignore', 'ignore']});
+let socket;
+let startupError;
+proc.on('error', error => { startupError = error; });
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+try {
+    let port;
+    for (let i = 0; i < 100; i++) {
+        if (startupError) throw startupError;
+        if (proc.exitCode !== null) throw new Error('Chrome exited during startup');
+        try {
+            port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+            break;
+        } catch { await wait(100); }
+    }
+    if (!port) throw new Error('Chrome DevTools did not become ready');
+    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, {once: true});
+        socket.addEventListener('error', reject, {once: true});
+    });
+    let id = 0;
+    const pending = new Map();
+    socket.addEventListener('message', event => {
+        const response = JSON.parse(event.data);
+        const waiter = pending.get(response.id);
+        if (waiter) {
+            pending.delete(response.id);
+            clearTimeout(waiter.timer);
+            if (response.error) waiter.reject(new Error(response.error.message));
+            else waiter.resolve(response.result);
+        }
+    });
+    function command(method, params = {}) {
+        return new Promise((resolve, reject) => {
+            const key = ++id;
+            const timer = setTimeout(() => {
+                pending.delete(key);
+                reject(new Error(`Chrome command timed out: ${method}`));
+            }, 45000);
+            pending.set(key, {resolve, reject, timer});
+            socket.send(JSON.stringify({id: key, method, params}));
+        });
+    }
+    await command('Page.navigate', {url: new URL('api/status', base).href});
+    for (let i = 0; i < 50; i++) {
+        const ready = await command('Runtime.evaluate', {expression: 'document.readyState'});
+        if (ready.result.value === 'complete') break;
+        await wait(100);
+    }
+    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients})})`;
+    const result = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'Browser test failed');
+    console.log(JSON.stringify(result.result.value));
+} finally {
+    socket?.close();
+    if (!startupError && proc.exitCode === null) {
+        proc.kill('SIGTERM');
+        for (let i = 0; i < 30 && proc.exitCode === null; i++) await wait(100);
+        if (!startupError && proc.exitCode === null) {
+            proc.kill('SIGKILL');
+            await new Promise(resolve => proc.once('exit', resolve));
+        }
+    }
+    await rm(profile, {recursive: true, force: true});
+}
+
+async function browserCheck(base, source, changing, options = {}) {
+    const peers = [];
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    async function until(predicate, label, timeout = 10000) {
+        const end = performance.now() + timeout;
+        while (performance.now() < end) {
+            const result = await predicate();
+            if (result) return result;
+            await pause(100);
+        }
+        throw new Error(`Timed out: ${label}`);
+    }
+    async function connect() {
+        const pc = new RTCPeerConnection({iceServers: []});
+        const video = document.createElement('video');
+        video.muted = true;
+        video.autoplay = true;
+        video.playsInline = true;
+        video.width = 160;
+        video.height = 120;
+        document.body.append(video);
+        const endpoint = new URL('api/ws', base);
+        endpoint.protocol = 'ws:';
+        endpoint.searchParams.set('src', source);
+        const ws = new WebSocket(endpoint);
+        const peer = {pc, ws, video, error: null};
+        peers.push(peer);
+        const transceiver = pc.addTransceiver('video', {direction: 'recvonly'});
+        const codecs = RTCRtpReceiver.getCapabilities('video').codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264');
+        if (!codecs.length) throw new Error('Chrome has no H.264 decoder');
+        transceiver.setCodecPreferences(codecs);
+        pc.ontrack = event => {
+            video.srcObject = new MediaStream([event.track]);
+            video.play().catch(error => { peer.error = error.message; });
+        };
+        const candidates = [];
+        ws.onmessage = async event => {
+            try {
+                const message = JSON.parse(event.data);
+                if (message.type === 'error') throw new Error(message.value);
+                if (message.type === 'webrtc/answer') {
+                    await pc.setRemoteDescription({type: 'answer', sdp: message.value});
+                    for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
+                } else if (message.type === 'webrtc/candidate') {
+                    const candidate = {candidate: message.value, sdpMLineIndex: 0};
+                    if (pc.remoteDescription) await pc.addIceCandidate(candidate);
+                    else candidates.push(candidate);
+                }
+            } catch (error) { peer.error = error.message; }
+        };
+        await until(() => ws.readyState === WebSocket.OPEN, 'signaling socket');
+        await pc.setLocalDescription(await pc.createOffer());
+        await until(() => pc.iceGatheringState === 'complete', 'ICE gathering');
+        ws.send(JSON.stringify({type: 'webrtc/offer', value: pc.localDescription.sdp}));
+        try { await decoded(peer, 8); } catch (error) {
+            const reports = [...(await pc.getStats()).values()];
+            throw new Error(error.message + ' ' + JSON.stringify({connection:pc.connectionState, ice:pc.iceConnectionState,  transport:reports.filter(r=>r.type==='transport').map(r=>({dtls:r.dtlsState,bytes:r.bytesReceived})), inbound:reports.filter(r=>r.type==='inbound-rtp').map(r=>({frames:r.framesDecoded,packets:r.packetsReceived}))}));
+        }
+        return peer;
+    }
+    async function frames(peer) {
+        if (peer.error) throw new Error(peer.error);
+        const stats = await peer.pc.getStats();
+        for (const report of stats.values()) {
+            if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                const codec = stats.get(report.codecId);
+                if (codec && codec.mimeType.toLowerCase() !== 'video/h264') throw new Error('Unexpected video codec');
+                return report.framesDecoded || 0;
+            }
+        }
+        return 0;
+    }
+    async function decoded(peer, minimum) {
+        return until(async () => {
+            const count = await frames(peer);
+            return count >= minimum && peer.video.videoWidth > 0 && !peer.video.paused ? count : 0;
+        }, 'H.264 browser decoding');
+    }
+    function close(peer) {
+        peer.ws.close();
+        peer.pc.close();
+        peer.video.srcObject = null;
+        peer.video.remove();
+    }
+    async function snapshot() {
+        const endpoint = new URL('api/frame.jpeg', base);
+        endpoint.searchParams.set('src', source);
+        const started = performance.now();
+        const response = await fetch(endpoint, {cache: 'no-store'});
+        if (!response.ok) throw new Error(`Snapshot status ${response.status}`);
+        const blob = await response.blob();
+        const bitmap = await createImageBitmap(blob);
+        if (!bitmap.width || !bitmap.height) throw new Error('Snapshot did not decode');
+        bitmap.close();
+        return {data: new Uint8Array(await blob.arrayBuffer()), milliseconds: Math.round(performance.now() - started)};
+    }
+    async function metrics(peer) {
+        const reports = [...(await peer.pc.getStats()).values()];
+        const inbound = reports.find(r => r.type === 'inbound-rtp' && r.kind === 'video');
+        return {frames: inbound?.framesDecoded || 0, received: inbound?.framesReceived, fps:inbound?.framesPerSecond, keys:inbound?.keyFramesDecoded, dropped:inbound?.framesDropped, packets: inbound?.packetsReceived || 0,
+            lost: inbound?.packetsLost || 0, bytes: inbound?.bytesReceived || 0,
+            cipher: reports.find(r => r.type === 'transport')?.srtpCipher || ''};
+    }
+    try {
+        if (options.holdSeconds) {
+            await Promise.all(Array.from({length: options.clients}, () => connect()));
+            const initial = await Promise.all(peers.map(metrics));
+            for (let i = 0; i < options.holdSeconds; i++) {
+                await pause(1000);
+                await Promise.all(peers.map(frames));
+            }
+            const final = await Promise.all(peers.map(metrics));
+            const progress = final.map((m, i) => ({
+                decoded_frames: m.frames - initial[i].frames, received:m.received-initial[i].received, fps:m.fps, keys:m.keys-initial[i].keys, dropped:m.dropped-initial[i].dropped,
+                packets: m.packets - initial[i].packets,
+                lost: m.lost - initial[i].lost,
+                bytes: m.bytes - initial[i].bytes,
+                cipher: m.cipher,
+            }));
+            if (progress.some(m => m.decoded_frames < options.holdSeconds * 10)) throw new Error('Playback frame rate below test minimum');
+            return {clients: options.clients, seconds: options.holdSeconds, viewers: progress};
+        }
+        await Promise.all([connect(), connect(), connect()]);
+        // Add the fourth viewer after capture is already running.
+        await pause(1000);
+        await connect();
+        const state = await (await fetch(new URL('api/streams', base))).json();
+        const current = state[source];
+        const active = current.producers;
+        if (active.length !== 1 || current.consumers.length !== 4) throw new Error('Four viewers did not share one producer');
+        const first = await snapshot();
+        await pause(1100);
+        const second = await snapshot();
+        if (changing && first.data.length === second.data.length && first.data.every((v, i) => v === second.data[i])) {
+            throw new Error('Generated scene snapshots did not change');
+        }
+        const decodedFrames = await Promise.all(peers.map(frames));
+        close(peers[0]);
+        const remaining = peers.slice(1);
+        for (let i = 0; i < remaining.length; i++) await decoded(remaining[i], decodedFrames[i + 1] + 5);
+        const replacement = await connect();
+        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1,
+            decoded_frames: decodedFrames, late_join: true, reconnect: true,
+            snapshot_ms: [first.milliseconds, second.milliseconds],
+            replacement_frames: await frames(replacement)};
+        return result;
+    } finally {
+        for (const peer of peers) close(peer);
+    }
+}
