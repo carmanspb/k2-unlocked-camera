@@ -111,7 +111,23 @@ static int test_config(void) {
   unlink(path);
   return 0;
 }
+static int test_candidates(void) {
+  CHECK(!signaling_candidate(""));
+  CHECK(!signaling_candidate("candidate:1 1 udp 123 127.0.0.1 5000 typ host"));
+  CHECK(!signaling_candidate("candidate:abc 1 UDP 123 viewer.local 5000 typ host generation 0"));
+  CHECK(
+      !signaling_candidate("candidate:2 1 udp 123 127.0.0.1 5000 typ relay raddr 0.0.0.0 rport 0"));
+  CHECK(signaling_candidate("candidate:1 1 udp 123 127.0.0.1 65536 typ host") < 0);
+  CHECK(signaling_candidate("candidate:1 1 udp 123 127.0.0.1 5000 typ invalid") < 0);
+  CHECK(signaling_candidate("candidate:1 1 udp 4294967296 127.0.0.1 5000 typ host") < 0);
+  CHECK(signaling_candidate("candidate:1 1 udp 123 127.0.0.1 5000 typ host\r\n") < 0);
+  CHECK(signaling_candidate("candidate:1 1 udp 123 127.0.0.1 4294967297 typ host") < 0);
+  CHECK(signaling_candidate("candidate:1 1 udp 123 127.0.0.1 -4294967295 typ host") < 0);
+  CHECK(signaling_candidate("garbage") < 0);
+  return 0;
+}
 int main(void) {
+  CHECK(!test_candidates());
   CHECK(!test_packets());
   CHECK(!test_stun());
   CHECK(!test_cache());

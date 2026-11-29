@@ -19,6 +19,7 @@ const chrome = option('--chrome', 'google-chrome');
 const changing = args.includes('--expect-changing-frames');
 const holdSeconds = Number(option('--hold-seconds', '0'));
 const httpMode = args.includes('--http');
+const bridgeMode = args.includes('--bridge');
 const clients = Number(option('--clients', '4'));
 if (!Number.isInteger(holdSeconds) || holdSeconds < 0 || holdSeconds > 30 ||
     !Number.isInteger(clients) || clients < 1 || clients > 4) {
@@ -82,7 +83,7 @@ try {
         if (ready.result.value === 'complete') break;
         await wait(100);
     }
-    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode})})`;
+    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode, bridgeMode})})`;
     const result = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'Browser test failed');
     console.log(JSON.stringify(result.result.value));
@@ -124,7 +125,7 @@ async function browserCheck(base, source, changing, options = {}) {
         endpoint.protocol = 'ws:';
         endpoint.searchParams.set('src', source);
         const ws = options.httpMode ? null : new WebSocket(endpoint);
-        const peer = {pc, ws, video, error: null};
+        const peer = {pc, ws, video, error: null, bridge: options.bridgeMode && peers.length % 2 === 0};
         peers.push(peer);
         const transceiver = pc.addTransceiver('video', {direction: 'recvonly'});
         if (peers.length % 2 === 0) pc.addTransceiver('audio', {direction: 'recvonly'});
@@ -140,7 +141,9 @@ async function browserCheck(base, source, changing, options = {}) {
             try {
                 const message = JSON.parse(event.data);
                 if (message.type === 'error') throw new Error(message.value);
-                if (message.type === 'webrtc/answer') {
+                if (message.type === 'webrtc/session') {
+                    peer.session = message.value;
+                } else if (message.type === 'webrtc/answer') {
                     await pc.setRemoteDescription({type: 'answer', sdp: message.value});
                     for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
                 } else if (message.type === 'webrtc/candidate') {
@@ -151,6 +154,10 @@ async function browserCheck(base, source, changing, options = {}) {
             } catch (error) { peer.error = error.message; }
         };
         if (ws) await until(() => ws.readyState === WebSocket.OPEN, 'signaling socket');
+        if (peer.bridge) {
+            ws.send(JSON.stringify({type: 'webrtc/session', value: ''}));
+            await until(() => peer.session?.version === 1 && peer.session.id > 0, 'session identity');
+        }
         pc.onicecandidate = e => {
             if (e.candidate && ws?.readyState === WebSocket.OPEN)
                 ws.send(JSON.stringify({type: 'webrtc/candidate', value: e.candidate.candidate}));
@@ -171,6 +178,11 @@ async function browserCheck(base, source, changing, options = {}) {
         try { await decoded(peer, 8); } catch (error) {
             const reports = [...(await pc.getStats()).values()];
             throw new Error(error.message + ' ' + JSON.stringify({connection:pc.connectionState, ice:pc.iceConnectionState,  transport:reports.filter(r=>r.type==='transport').map(r=>({dtls:r.dtlsState,bytes:r.bytesReceived})), inbound:reports.filter(r=>r.type==='inbound-rtp').map(r=>({frames:r.framesDecoded,packets:r.packetsReceived}))}));
+        }
+        if (peer.bridge) {
+            peer.session = null;
+            ws.send(JSON.stringify({type: 'webrtc/session', value: ''}));
+            await until(() => peer.session?.state?.toLowerCase().includes('connected'), 'session connected state');
         }
         return peer;
     }
@@ -193,6 +205,10 @@ async function browserCheck(base, source, changing, options = {}) {
         }, 'H.264 browser decoding');
     }
     async function close(peer) {
+        if (peer.bridge && peer.ws?.readyState === WebSocket.OPEN) {
+            peer.ws.send(JSON.stringify({type:'webrtc/close', value:''}));
+            await until(() => peer.ws.readyState === WebSocket.CLOSED, 'explicit session close');
+        }
         peer.ws?.close();
         if (peer.resource) {
             await fetch(peer.resource, {method:'DELETE'});
@@ -222,6 +238,23 @@ async function browserCheck(base, source, changing, options = {}) {
             cipher: reports.find(r => r.type === 'transport')?.srtpCipher || ''};
     }
     try {
+        if (options.bridgeMode) {
+            for (const message of [
+                '{"type":"webrtc/session","value":""} trailing',
+                '{"type":"webrtc/session","type":"webrtc/session","value":""}',
+                '{"type":"webrtc/session","value":{}}',
+                JSON.stringify({type:'webrtc/candidate', value:'candidate:1 1 udp 123 127.0.0.1 65536 typ host'}),
+            ]) {
+                const endpoint = new URL('api/ws?src=' + source, base);
+                endpoint.protocol = 'ws:';
+                const ws = new WebSocket(endpoint);
+                await until(() => ws.readyState === WebSocket.OPEN, 'invalid-input test socket');
+                ws.send(message);
+                await until(() => ws.readyState === WebSocket.CLOSED, 'invalid signaling rejected');
+                await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 0,
+                            'invalid signaling released session');
+            }
+        }
         if (options.holdSeconds) {
             await Promise.all(Array.from({length: options.clients}, () => connect()));
             const initial = await Promise.all(peers.map(metrics));
@@ -259,11 +292,17 @@ async function browserCheck(base, source, changing, options = {}) {
             throw new Error('Generated scene snapshots did not change');
         }
         const decodedFrames = await Promise.all(peers.map(frames));
+        if (options.bridgeMode) {
+            // Simulate bridge process loss without closing its remote viewer first.
+            peers[0].ws.close();
+            await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 3,
+                        'bridge disconnect released its media session');
+        }
         await close(peers[0]);
         const remaining = peers.slice(1);
         for (let i = 0; i < remaining.length; i++) await decoded(remaining[i], decodedFrames[i + 1] + 5);
         const replacement = await connect();
-        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1, viewer_limit: true, signaling: options.httpMode ? 'http' : 'websocket',
+        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1, viewer_limit: true, signaling: options.bridgeMode ? 'bridge-and-direct-websocket' : options.httpMode ? 'http' : 'websocket',
             decoded_frames: decodedFrames, late_join: true, reconnect: true,
             snapshot_ms: [first.milliseconds, second.milliseconds],
             replacement_frames: await frames(replacement)};

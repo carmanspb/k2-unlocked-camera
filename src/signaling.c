@@ -4,9 +4,11 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 extern const char* k2_peer_answer_transport(PeerConnection*, const char*, int, const char*, int,
                                             int, int);
 typedef struct {
@@ -28,6 +30,39 @@ static int token(const char* s, size_t max) {
   for (; *s; s++)
     if (!isalnum((unsigned char)*s) && *s != '_' && *s != '-' && *s != '+' && *s != '/') return 0;
   return 1;
+}
+static int decimal(const char* value, unsigned long long maximum) {
+  if (!*value) return 0;
+  unsigned long long n = 0;
+  for (const char* p = value; *p; p++) {
+    if (*p < '0' || *p > '9' || n > maximum / 10) return 0;
+    n = n * 10 + (unsigned)(*p - '0');
+    if (n > maximum) return 0;
+  }
+  return n != 0;
+}
+int signaling_candidate(const char* candidate) {
+  // End-of-candidates is represented by an empty string.
+  if (!*candidate) return 0;
+  size_t n = strlen(candidate);
+  if (n > 1024 || strncmp(candidate, "candidate:", 10)) return -1;
+  for (size_t i = 0; i < n; i++)
+    if ((unsigned char)candidate[i] < 32 || (unsigned char)candidate[i] > 126) return -1;
+  char copy[1025];
+  memcpy(copy, candidate, n + 1);
+  char* fields[8];
+  char* save = NULL;
+  for (unsigned i = 0; i < 8; i++) {
+    fields[i] = strtok_r(i ? NULL : copy + 10, " ", &save);
+    if (!fields[i]) return -1;
+  }
+  if (strlen(fields[0]) > 32 || strcmp(fields[1], "1") || strcasecmp(fields[2], "udp") ||
+      !decimal(fields[3], UINT32_MAX) || strlen(fields[4]) > 255 || !decimal(fields[5], 65535) ||
+      strcmp(fields[6], "typ") ||
+      (strcmp(fields[7], "host") && strcmp(fields[7], "srflx") && strcmp(fields[7], "prflx") &&
+       strcmp(fields[7], "relay")))
+    return -1;
+  return 0;
 }
 int signaling_answer(PeerConnection* pc, const char* offer, size_t n, const char* ip, unsigned port,
                      unsigned fps, char* out, size_t cap) {

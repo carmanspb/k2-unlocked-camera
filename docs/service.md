@@ -18,7 +18,7 @@ Use these localhost examples when the client runs on the camera-service host. Re
 | --- | --- |
 | Browser player / Fluidd or Mainsail go2rtc stream URL | `http://localhost:1984/stream.html?src=chamber` |
 | JPEG snapshot / timelapse | `http://localhost:1984/api/frame.jpeg?src=chamber` |
-| Bridge stream, RTSP over TCP | `rtsp://localhost:8554/chamber` |
+| Optional RTSP consumer, TCP transport | `rtsp://localhost:8554/chamber` |
 | Service status | `http://localhost:1984/api/status` |
 
 Select **WebRTC (go2rtc)** in Fluidd or Mainsail. Their clients use `/api/ws?src=chamber`; the native service supports browser offers and trickled-candidate messages. It exposes one stream named `chamber`. Camera entries are managed through Moonraker/interface configuration; this service does not modify them.
@@ -33,6 +33,9 @@ The built-in player below uses a generated test pattern, not camera imagery.
 
 ## Developer API
 
+The Creality bridge uses the [local session API](bridge-api.md). RTSP remains available for other consumers.
+
+- `GET /api/capabilities` reports the session API version, SDP roles and transport capabilities.
 - `GET /api/streams` reports producers and consumers; `GET /api/status` includes implementation, build revision, capture dimensions, frame counter and active viewer count.
 - `POST /api/webrtc?src=chamber` accepts an SDP offer as `application/sdp` and returns a `201` SDP answer with a session `Location`. Send `DELETE` to that location to release it. Inactive sessions also expire through ICE consent checks.
 - `/api/ws?src=chamber` accepts go2rtc-style JSON `webrtc/offer` and `webrtc/candidate` messages and returns `webrtc/answer`. Closing the socket releases its viewer. Authenticated ICE requests establish peer-reflexive endpoints, including browsers using mDNS candidates.

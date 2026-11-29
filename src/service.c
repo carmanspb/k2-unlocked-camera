@@ -40,6 +40,7 @@ typedef struct {
 typedef struct {
   unsigned id;
   size_t size;
+  unsigned candidates;
   char data[65537];
 } WsSession;
 static struct {
@@ -253,6 +254,15 @@ static int request(struct mg_connection* c, void* data) {
     if (!strcmp(uri, "/") || !strcmp(uri, "/stream.html") || !strcmp(uri, "/webrtc.html"))
       return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
     if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c);
+    if (!strcmp(uri, "/api/capabilities")) {
+      const char* json =
+          "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
+          "\"offerer\":false,\"answerer\":true,\"codec\":\"H264\","
+          "\"packetization_mode\":1,\"ice\":\"passive-ipv4\","
+          "\"local_candidates\":\"host\",\"local_turn\":false,"
+          "\"session_lifetime\":\"websocket\"}";
+      return response(c, 200, "application/json", json, strlen(json), NULL);
+    }
     if (!strcmp(uri, "/api/streams") || !strcmp(uri, "/api/status")) {
       pthread_mutex_lock(&g.mutex);
       unsigned viewers = peer_count() + rtsp_viewers(&g.rtsp);
@@ -367,7 +377,12 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
   s->size += n;
   if (!(bits & 128)) return 1;
   s->data[s->size] = 0;
-  cJSON* o = cJSON_ParseWithLength(s->data, s->size + 1);
+  const char* parse_end = NULL;
+  cJSON* o = cJSON_ParseWithLengthOpts(s->data, s->size + 1, &parse_end, 1);
+  if (memchr(s->data, 0, s->size)) {
+    cJSON_Delete(o);
+    return 0;
+  }
   s->size = 0;
   const cJSON *type = cJSON_GetObjectItemCaseSensitive(o, "type"),
               *value = cJSON_GetObjectItemCaseSensitive(o, "value");
@@ -375,8 +390,33 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
     cJSON_Delete(o);
     return 0;
   }
+  int fields = 0;
+  for (const cJSON* field = o ? o->child : NULL; field; field = field->next) {
+    if (!field->string || (strcmp(field->string, "type") && strcmp(field->string, "value"))) {
+      cJSON_Delete(o);
+      return 0;
+    }
+    fields++;
+  }
+  if (fields != 2) {
+    cJSON_Delete(o);
+    return 0;
+  }
   int ok = 1;
-  if (!strcmp(type->valuestring, "webrtc/offer")) {
+  if (!strcmp(type->valuestring, "webrtc/session") && !value->valuestring[0]) {
+    char json[256];
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer(s->id);
+    const char* state =
+        v && v->pc ? peer_connection_state_to_string(peer_connection_get_state(v->pc)) : "new";
+    snprintf(json, sizeof(json),
+             "{\"type\":\"webrtc/session\",\"value\":{\"version\":1,\"id\":%u,\"state\":\"%s\"}}",
+             s->id, v ? state : "closed");
+    pthread_mutex_unlock(&g.mutex);
+    mg_websocket_write(c, 1, json, strlen(json));
+  } else if (!strcmp(type->valuestring, "webrtc/close") && !value->valuestring[0]) {
+    ok = 0;
+  } else if (!strcmp(type->valuestring, "webrtc/offer")) {
     char* answer = malloc(K2_SDP_MAX + 1);
     if (!answer) {
       cJSON_Delete(o);
@@ -400,7 +440,9 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
     cJSON_Delete(reply);
     free(answer);
     if (!success) ok = 0;
-  } else if (strcmp(type->valuestring, "webrtc/candidate"))
+  } else if (!strcmp(type->valuestring, "webrtc/candidate")) {
+    ok = ++s->candidates <= 128 && signaling_candidate(value->valuestring) == 0;
+  } else
     ok = 0;
   // Incoming authenticated ICE checks discover peer-reflexive endpoints, including mDNS peers.
   cJSON_Delete(o);
