@@ -85,6 +85,10 @@ def main():
             try:
                 wait(lambda: status()["implementation"] == "native", "startup")
                 assert not status()["capture_active"]
+                with request("api/capabilities") as response:
+                    capabilities = json.load(response)
+                    assert capabilities["version"] == 1 and capabilities["answerer"]
+                    assert not capabilities["offerer"] and not capabilities["local_turn"]
                 # An idle signaling connection must expire without retaining a worker.
                 with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:
                     idle.sendall(b"GET /api/ws?src=chamber HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
@@ -116,7 +120,7 @@ def main():
                 wait(lambda: not status()["viewers"] and not status()["capture_active"], "RTSP capture release")
                 if args.browser:
                     browser = pathlib.Path(__file__).with_name("browser-smoke.mjs")
-                    for mode in ([], ["--http"]):
+                    for mode in ([], ["--http"], ["--bridge"]):
                         subprocess.run(["node", str(browser), "--url", base,
                                         "--expect-changing-frames", *mode], check=True, timeout=60)
                         wait(lambda: not status()["viewers"] and not status()["capture_active"], "browser capture release")

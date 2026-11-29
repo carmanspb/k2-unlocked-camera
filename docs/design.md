@@ -6,4 +6,4 @@ One on-demand capture source serves up to four consumers through browser WebRTC 
 
 libpeer owns ICE, DTLS-SRTP and RTP packetization. A serialized transport loop shares capture frames, polls the camera and peer sockets, and releases inactive sessions. CivetWeb handles HTTP/WebSocket connections. JPEG conversion runs on request outside that loop. Live video has no software encoding or per-packet heap allocation.
 
-The Creality bridge owns its stream adapter, cloud signaling, registration and account files. Firmware installation and boot integration belong to K2 Unlocked. See [service configuration](service.md) for the camera-side contract.
+The camera service owns every viewer's WebRTC media session, including Creality viewers. The Creality bridge translates LAN and cloud signaling into the [local session API](bridge-api.md); it does not receive or forward video packets. Direct Fluidd and Mainsail sessions work independently of the bridge. The bridge owns registration and account files. Firmware installation and boot integration belong to K2 Unlocked. See [service configuration](service.md) for the camera-side contract.

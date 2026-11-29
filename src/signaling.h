@@ -8,5 +8,7 @@
 // Validates the offer and creates a bounded H264-only answer. Caller serializes SDK access.
 int signaling_answer(PeerConnection*, const char*, size_t, const char*, unsigned, unsigned, char*,
                      size_t);
+// Checks trickled candidate syntax; authenticated inbound ICE selects the media endpoint.
+int signaling_candidate(const char*);
 extern int k2_peer_socket_fd(PeerConnection*);
 #endif
