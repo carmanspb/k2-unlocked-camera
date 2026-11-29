@@ -55,7 +55,10 @@ set(DEPENDENCY_ARGS
   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
   "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}")
 if(CMAKE_TOOLCHAIN_FILE)
-  list(APPEND DEPENDENCY_ARGS "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
+  # Nested projects configure in another directory, including on reconfigure.
+  get_filename_component(K2_TOOLCHAIN_FILE "${CMAKE_TOOLCHAIN_FILE}" REALPATH
+    BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  list(APPEND DEPENDENCY_ARGS "-DCMAKE_TOOLCHAIN_FILE=${K2_TOOLCHAIN_FILE}")
 endif()
 ExternalProject_Add(camera_tls
   SOURCE_DIR "${UPSTREAM}/third_party/mbedtls"
