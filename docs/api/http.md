@@ -1,0 +1,72 @@
+# HTTP API
+
+See the [API overview](README.md) for origin, stream selection and ownership. HTTP responses set `Cache-Control: no-store`. CORS permits any origin, advertises GET/POST/DELETE/OPTIONS and exposes the `Location` header. Error bodies are plain text; JSON is used by the read-only status/capability endpoints.
+
+## Endpoints
+
+| Method / path | Success | Result |
+| --- | --- | --- |
+| `GET /`, `/stream.html`, `/webrtc.html` | `200 text/html` | Built-in WebRTC player. Canonical client URL: `/stream.html?src=chamber`. |
+| `GET /api/capabilities` | `200 application/json` | Versioned feature discovery. |
+| `GET /api/status` | `200 application/json` | Build, configured profile and current capture/viewer counters. |
+| `GET /api/streams` | `200 application/json` | Source and consumer counts grouped by stream. |
+| `GET /api/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh snapshot. |
+| `POST /api/webrtc?src=chamber` | `201 application/sdp` | SDP answer and session `Location`. |
+| `DELETE /api/webrtc/<id>` | `204` | Release an HTTP-created session. |
+| `OPTIONS <path>` | `204` | CORS preflight response. |
+
+Unknown GET paths return `404`; unsupported non-GET methods/routes return `405`. An unknown stream returns `404` before normal route handling. Responses to requests rejected by the HTTP parser may differ from application responses.
+
+## Capabilities
+
+| Field | Type / value |
+| --- | --- |
+| `version` | Integer, `1` |
+| `stream` | String, `chamber` |
+| `signaling` | String, `/api/ws` |
+| `offerer`, `answerer` | Boolean, `false` / `true` |
+| `codec`, `packetization_mode` | String `H264`, integer `1` |
+| `ice` | String, `passive-or-full-ipv4` |
+| `local_candidates` | String, `host-srflx-relay` |
+| `local_turn`, `turn_udp`, `turn_tcp` | Boolean, `true` / `true` / `false` |
+| `ice_config_version` | Integer, `1`; identifies the WebSocket ICE-configuration contract |
+| `session_lifetime` | String, `websocket`; describes WebSocket-created sessions |
+
+Feature support does not mean a relay is configured or selected. Supply session settings and inspect the selected candidate types through the [WebSocket API](websocket.md).
+
+## Status
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `implementation` | String | `native` |
+| `revision` | String | Build revision; development builds can carry a dirty suffix. |
+| `srtp_backend` | String | `openssl` or `portable` |
+| `viewers` | Integer | Reserved WebRTC sessions plus playing RTSP consumers. |
+| `capture_active` | Boolean | Whether the shared source is open. |
+| `frames` | Integer | Captured frame counter for this process lifetime; resets on restart. |
+| `width`, `height`, `fps` | Integer | Configured capture dimensions and frame rate. |
+
+A viewer count above zero does not prove ICE, DTLS or decoding completed. The source opens for connected consumers and snapshot work.
+
+`/api/streams` returns `{"chamber":{"producers":[],"consumers":[]}}`. Active capture adds one producer with `type:"native-h264"`; each consumer is represented by an empty object. These arrays report counts, not session handles.
+
+## Snapshot
+
+Each request waits for a newly captured frame and decodes the required H.264 group. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
+
+`503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve one of the four viewer slots.
+
+## HTTP SDP session
+
+Send the viewer's offer as an `application/sdp` body with a known positive `Content-Length`, up to 32768 bytes. A complete offer with reachable candidates is needed; this endpoint has no PATCH/trickle or ICE-server configuration operation.
+
+The `201` body is the SDP answer. Its `Location` is `/api/webrtc/<id>`; retain it and DELETE it when the viewer leaves. IDs are process-local, not persistent identifiers.
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Missing/oversized/invalid SDP body or unsupported offer. |
+| `503` | Viewer limit reached or resources unavailable. |
+| `204` from DELETE | Valid numeric ID handled; an unknown ID is an idempotent no-op. |
+| `400` from DELETE | Invalid numeric session ID. |
+
+DELETE applies only to HTTP sessions; it does not close a WebSocket-owned session. Pending HTTP negotiation expires after 20 seconds. Connected sessions also depend on ICE consent. Close a WebSocket session through its own connection instead.

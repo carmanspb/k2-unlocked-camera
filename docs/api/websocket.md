@@ -1,4 +1,4 @@
-# Bridge session API
+# WebSocket session API
 
 The camera service owns capture, H.264 passthrough, snapshots, ICE, DTLS-SRTP and media delivery. The Creality bridge translates Creality signaling envelopes and owns its authenticated cloud connection. Media packets travel between the camera service and the viewer, without passing through the bridge process.
 
@@ -26,7 +26,7 @@ Clients that omit ICE configuration retain the existing passive LAN path. Config
 
 Open one `ws://localhost:1984/api/ws?src=chamber` connection per remote viewer. These examples assume the HTTP listener accepts localhost; otherwise use the configured service address. Use the endpoint only on the configured trusted network; version 1 has no authentication layer.
 
-Messages are JSON objects with exactly one `type` and one `value` field. SDP, candidate and control values are strings; ICE configuration uses an object. Request identity before sending an offer:
+Client messages are JSON objects with exactly one `type` and one `value` field. Server messages may also carry candidate media identifiers. SDP, candidate and control values are strings; ICE configuration uses an object. Request identity before sending an offer:
 
 ```json
 {"type":"webrtc/session","value":""}
@@ -35,7 +35,7 @@ Messages are JSON objects with exactly one `type` and one `value` field. SDP, ca
 The response is:
 
 ```json
-{"type":"webrtc/session","value":{"version":1,"id":1,"state":"new"}}
+{"type":"webrtc/session","value":{"version":1,"id":1,"state":"new","error":"none","answer_sent":false,"ice_connected":false}}
 ```
 
 Before sending the offer, configure full ICE with the server settings supplied by Creality. Keep the Cloud authorization token in the bridge:
@@ -58,7 +58,48 @@ The service returns `webrtc/answer` with the SDP string in `value`. Translate th
 
 Forward trickled viewer candidates using `webrtc/candidate`, with the candidate string in `value`. An empty string marks the end of candidates. Candidates are bounded and checked for UDP component 1 syntax. Configured sessions pass supported candidates to the ICE engine; early candidates are bounded and retained until the offer is applied. The answer includes the initial host candidate unless relay-only policy is selected. Additional `webrtc/candidate` messages carry server-reflexive/relay candidates as they are gathered, with `sdpMid` and `sdpMLineIndex` alongside `value`. Forward those fields to the viewer. An empty candidate marks gathering completion. Selected paths must pass authenticated connectivity checks.
 
-Request `webrtc/session` again to read current transport state. Reports include `answer_sent`, `ice_connected` and a sanitized `error` code. Configured sessions include `ice.state`, `local_candidate_type`, `remote_candidate_type`, gathering status and bounded-queue/send error counters. `state:connected` means DTLS-SRTP is ready; `ice_connected:true` with `state:checking` separates ICE success from an unfinished DTLS handshake. Terminal reports are sent before session closure. No report includes credentials, raw SDP or endpoint addresses. No status polling is needed to keep media alive. A connected session uses ICE consent checks; pending negotiation expires after 20 seconds.
+Request `webrtc/session` again to read current transport state. Reports include `answer_sent`, `ice_connected` and a sanitized `error` code. Configured sessions include `ice.state`, `local_candidate_type`, `remote_candidate_type`, gathering status and bounded-queue/send error counters. `state:connected` means DTLS-SRTP is ready; `ice_connected:true` with `state:checking` separates ICE success from an unfinished DTLS handshake. Server-generated failure/expiry reports are sent before closure when the connection is writable. Session diagnostics exclude credentials, raw SDP and endpoint addresses. SDP answers and candidate messages necessarily carry their negotiation data; keep those out of logs. No status polling is needed to keep media alive. A connected session uses ICE consent checks; pending negotiation expires 20 seconds after connection creation for legacy sessions or 60 seconds for configured ICE sessions.
+
+## Message contract and limits
+
+| Client `type` | `value` | Server result |
+| --- | --- | --- |
+| `webrtc/session` | Empty string | `webrtc/session` with the diagnostic object below. |
+| `webrtc/config` | ICE configuration object | `webrtc/config` with `value:{"version":1}`; accepted once, before the offer. |
+| `webrtc/offer` | SDP string | `webrtc/answer` with an SDP string, or `error` and closure. |
+| `webrtc/candidate` | UDP component-1 candidate string or empty end marker | No acknowledgement; configured sessions pass supported candidates to ICE. |
+| `webrtc/close` | Empty string | Connection closes and releases its session. |
+
+Messages must be text JSON, at most 65536 bytes. Offers are limited to 32768 bytes. Candidate strings are limited to 1024 bytes and 128 messages per connection, including end markers; configured sessions retain up to 16 candidates received before the offer. Invalid JSON, duplicate/extra request fields, wrong value types, invalid configuration or candidates close the connection. A JSON error response is not guaranteed for malformed requests.
+
+Opening a connection reserves a viewer slot. A full viewer limit can refuse the upgrade or close a connection during reservation. HTTP's `503` behavior does not apply to an already upgraded socket. Only one offer is accepted per connection; use a replacement connection for renegotiation.
+
+Server candidate messages contain string `value`, string `sdpMid` and integer `sdpMLineIndex`. The bridge forwards these media identifiers with the candidate; they must not be assumed to be `0`. An empty `value` marks the end of server gathering.
+
+## Session diagnostics
+
+| Field | Type / meaning |
+| --- | --- |
+| `version`, `id` | Contract version `1` and process-local numeric session ID. |
+| `state` | Peer transport state: `new`, `checking`, `connected`, `completed`, `disconnected`, `failed` or `closed`. |
+| `error` | Fixed failure code, or `none`. |
+| `answer_sent` | Boolean; the answer was written to local signaling, not proof it reached or decoded on the remote viewer. |
+| `ice_connected` | Boolean; ICE has a usable path. `state:connected` also requires DTLS-SRTP completion. |
+| `ice` | Present for configured full-ICE sessions; fields below. |
+
+The `ice` object reports `state` (ICE engine state), `local_candidate_type` and `remote_candidate_type` (`host`, `srflx`, `prflx`, `relay` or `none`), `gathering_done` (boolean), and integer counters `queue_drops`, `send_errors`, `remote_candidates` and `relay_candidates`. Its `error` is `none`, `relay_unavailable` or `ice_failed`. Candidate types describe the selected transport; a successful allocation alone does not prove relay selection or decoded video.
+
+| Terminal `error` | Meaning |
+| --- | --- |
+| `offer_timeout` | No usable offer before the connection deadline. |
+| `ice_timeout` | Negotiation deadline elapsed before ICE became usable. |
+| `dtls_timeout` | ICE became usable, but DTLS did not complete before the deadline. |
+| `relay_unavailable` | Relay-only gathering completed without a relay candidate. |
+| `ice_failed` | The full ICE engine failed. |
+| `transport_failed` | Other peer transport failure. |
+| `connection_closed` | The transport closed, including consent loss. |
+
+Explicit client close and network failure may produce only a socket close. Treat closure as final, release the corresponding Creality session, and negotiate a replacement if requested.
 
 ## Close and recover
 
@@ -68,6 +109,6 @@ The bridge should close its camera connection when the remote viewer disconnects
 
 ## Verification
 
-Run the generated-video suite from the [developer guide](development.md). Its `--bridge` browser mode exercises session identity/state, direct and bridge-controlled viewers sharing one producer, explicit close, signaling loss with the remote peer still open, and replacement sessions while other viewers continue decoding. The suite also forces four viewers through a private loopback TURN fixture and rejects incorrect relay credentials. `ice-transport-test 550` observes normal allocation renewal using low-traffic bidirectional fixture data. These are camera API checks; actual desktop and cloud clients establish Creality interoperability during integration.
+Run the generated-video suite from the [developer guide](../development/README.md). Its `--bridge` browser mode exercises session identity/state, direct and bridge-controlled viewers sharing one producer, explicit close, signaling loss with the remote peer still open, and replacement sessions while other viewers continue decoding. The suite also forces four viewers through a private loopback TURN fixture and rejects incorrect relay credentials. `ice-transport-test 550` observes normal allocation renewal using low-traffic bidirectional fixture data. These are camera API checks; actual desktop and cloud clients establish Creality interoperability during integration.
 
 For performance comparisons, hold profile and viewer counts constant, record idle and one/four-viewer camera CPU, and keep profiling disabled. Integration measurements also record bridge CPU and the combined total for direct, Creality LAN and cloud viewers.
