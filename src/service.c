@@ -17,6 +17,7 @@
 #include "cJSON.h"
 #include "civetweb.h"
 #include "h264_cache.h"
+#include "ice_transport.h"
 #include "rtsp_server.h"
 #include "service_config.h"
 #include "signaling.h"
@@ -32,6 +33,12 @@ extern void k2_http_shutdown(const struct mg_connection*);
 #define MAX_PEERS 4
 typedef struct {
   PeerConnection* pc;
+  K2Ice* ice;
+  K2IceConfig ice_config;
+  int configured, answer_sent, ice_connected;
+  char video_mid[32];
+  unsigned video_mline, early_count;
+  char early_candidates[16][1025];
   unsigned id;
   int waiting;
   uint64_t created;
@@ -87,6 +94,7 @@ static Viewer* find_peer(unsigned id) {
 }
 static void release_peer(Viewer* v) {
   if (v->pc) peer_connection_destroy(v->pc);
+  k2_ice_destroy(v->ice);
   memset(v, 0, sizeof(*v));
   wake_loop();
 }
@@ -129,6 +137,42 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
   if (signaling_answer(v->pc, offer, size, g.config.ice_address, g.config.ice_port + slot,
                        g.config.fps, answer, cap))
     return -1;
+  const char* video = strstr(answer, "m=video 9 ");
+  if (video) {
+    for (const char* line = answer; line < video; line++)
+      if ((line == answer || line[-1] == '\n') && !strncmp(line, "m=", 2)) v->video_mline++;
+    const char* mid = strstr(video, "a=mid:");
+    if (mid) {
+      mid += 6;
+      size_t n = strcspn(mid, "\r\n");
+      if (n < sizeof(v->video_mid)) {
+        memcpy(v->video_mid, mid, n);
+        v->video_mid[n] = 0;
+      }
+    }
+  }
+  if (v->configured) {
+    v->ice = k2_ice_create();
+    if (!v->ice) return -1;
+    k2_peer_external_transport(v->pc, v->ice, k2_ice_fd(v->ice), k2_ice_send, k2_ice_recv,
+                               k2_ice_ready);
+    if (k2_ice_start(v->ice, &v->ice_config, g.config.ice_address, g.config.ice_port + slot, answer,
+                     offer))
+      return -1;
+    for (unsigned i = 0; i < v->early_count; i++)
+      if (k2_ice_candidate(v->ice, v->early_candidates[i])) return -1;
+    explicit_bzero(v->early_candidates, sizeof(v->early_candidates));
+    v->early_count = 0;
+    if (v->ice_config.relay_only) {
+      char* candidate = strstr(answer, "a=candidate:");
+      if (candidate) {
+        char* end = strstr(candidate, "\r\n");
+        if (end) memmove(candidate, end + 2, strlen(end + 2) + 1);
+      }
+    }
+    explicit_bzero(&v->ice_config, sizeof(v->ice_config));
+  }
+  fprintf(stderr, "Viewer %u: offer accepted (%s ICE)\n", v->id, v->ice ? "full" : "passive");
   wake_loop();
   return 0;
 }
@@ -258,8 +302,9 @@ static int request(struct mg_connection* c, void* data) {
       const char* json =
           "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
           "\"offerer\":false,\"answerer\":true,\"codec\":\"H264\","
-          "\"packetization_mode\":1,\"ice\":\"passive-ipv4\","
-          "\"local_candidates\":\"host\",\"local_turn\":false,"
+          "\"packetization_mode\":1,\"ice\":\"passive-or-full-ipv4\","
+          "\"local_candidates\":\"host-srflx-relay\",\"local_turn\":true,\"ice_config_version\":1,"
+          "\"turn_udp\":true,\"turn_tcp\":false,"
           "\"session_lifetime\":\"websocket\"}";
       return response(c, 200, "application/json", json, strlen(json), NULL);
     }
@@ -364,6 +409,34 @@ static void websocket_ready(struct mg_connection* c, void* data) {
   mg_set_user_connection_data(c, s);
   wake_loop();
 }
+// Called with the transport mutex held; never includes SDP, addresses or credentials.
+static char* session_json(Viewer* v, unsigned id, const char* override, const char* error) {
+  cJSON* reply = cJSON_CreateObject();
+  cJSON* session = cJSON_CreateObject();
+  cJSON_AddStringToObject(reply, "type", "webrtc/session");
+  cJSON_AddItemToObject(reply, "value", session);
+  const char* state = override ? override
+                      : v && v->pc
+                          ? peer_connection_state_to_string(peer_connection_get_state(v->pc))
+                      : v ? "new"
+                          : "closed";
+  cJSON_AddNumberToObject(session, "version", 1);
+  cJSON_AddNumberToObject(session, "id", id);
+  cJSON_AddStringToObject(session, "state", state);
+  cJSON_AddStringToObject(session, "error", error);
+  cJSON_AddBoolToObject(session, "answer_sent", v && v->answer_sent);
+  cJSON_AddBoolToObject(session, "ice_connected", v && v->pc && k2_peer_ice_ready(v->pc));
+  if (v && v->ice) cJSON_AddItemToObject(session, "ice", k2_ice_status(v->ice));
+  char* json = cJSON_PrintUnformatted(reply);
+  cJSON_Delete(reply);
+  return json;
+}
+static void wipe_signal(cJSON* node) {
+  for (; node; node = node->next) {
+    if (node->valuestring) explicit_bzero(node->valuestring, strlen(node->valuestring));
+    wipe_signal(node->child);
+  }
+}
 static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t n, void* data) {
   (void)data;
   WsSession* s = mg_get_user_connection_data(c);
@@ -380,45 +453,69 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
   const char* parse_end = NULL;
   cJSON* o = cJSON_ParseWithLengthOpts(s->data, s->size + 1, &parse_end, 1);
   if (memchr(s->data, 0, s->size)) {
+    wipe_signal(o);
     cJSON_Delete(o);
     return 0;
   }
+  explicit_bzero(s->data, s->size);
   s->size = 0;
   const cJSON *type = cJSON_GetObjectItemCaseSensitive(o, "type"),
               *value = cJSON_GetObjectItemCaseSensitive(o, "value");
-  if (!cJSON_IsString(type) || !cJSON_IsString(value)) {
+  if (!cJSON_IsString(type) ||
+      (!cJSON_IsString(value) && strcmp(type->valuestring, "webrtc/config"))) {
+    wipe_signal(o);
     cJSON_Delete(o);
     return 0;
   }
   int fields = 0;
   for (const cJSON* field = o ? o->child : NULL; field; field = field->next) {
     if (!field->string || (strcmp(field->string, "type") && strcmp(field->string, "value"))) {
+      wipe_signal(o);
       cJSON_Delete(o);
       return 0;
     }
     fields++;
   }
   if (fields != 2) {
+    wipe_signal(o);
     cJSON_Delete(o);
     return 0;
   }
   int ok = 1;
-  if (!strcmp(type->valuestring, "webrtc/session") && !value->valuestring[0]) {
-    char json[256];
+  if (!strcmp(type->valuestring, "webrtc/config")) {
+    K2IceConfig config;
+    int valid = k2_ice_config(&config, value) == 0;
     pthread_mutex_lock(&g.mutex);
     Viewer* v = find_peer(s->id);
-    const char* state =
-        v && v->pc ? peer_connection_state_to_string(peer_connection_get_state(v->pc)) : "new";
-    snprintf(json, sizeof(json),
-             "{\"type\":\"webrtc/session\",\"value\":{\"version\":1,\"id\":%u,\"state\":\"%s\"}}",
-             s->id, v ? state : "closed");
+    valid = valid && v && !v->pc && !v->configured;
+    if (valid) {
+      v->ice_config = config;
+      v->configured = 1;
+    }
     pthread_mutex_unlock(&g.mutex);
-    mg_websocket_write(c, 1, json, strlen(json));
+    explicit_bzero(&config, sizeof(config));
+    if (valid) {
+      const char* reply = "{\"type\":\"webrtc/config\",\"value\":{\"version\":1}}";
+      mg_websocket_write(c, 1, reply, strlen(reply));
+    } else
+      ok = 0;
+  } else if (!strcmp(type->valuestring, "webrtc/session") && !value->valuestring[0]) {
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer(s->id);
+    char* json = session_json(v, s->id, NULL, "none");
+    pthread_mutex_unlock(&g.mutex);
+    if (json) {
+      mg_websocket_write(c, 1, json, strlen(json));
+      free(json);
+    } else
+      ok = 0;
+
   } else if (!strcmp(type->valuestring, "webrtc/close") && !value->valuestring[0]) {
     ok = 0;
   } else if (!strcmp(type->valuestring, "webrtc/offer")) {
     char* answer = malloc(K2_SDP_MAX + 1);
     if (!answer) {
+      wipe_signal(o);
       cJSON_Delete(o);
       return 0;
     }
@@ -433,7 +530,15 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
     cJSON_AddStringToObject(reply, "value", success ? answer : "Unsupported camera offer");
     char* json = cJSON_PrintUnformatted(reply);
     if (json) {
-      mg_websocket_write(c, 1, json, strlen(json));
+      int written = mg_websocket_write(c, 1, json, strlen(json));
+      pthread_mutex_lock(&g.mutex);
+      Viewer* v = find_peer(s->id);
+      if (v && success && written > 0) {
+        v->answer_sent = 1;
+        fprintf(stderr, "Viewer %u: answer sent\n", v->id);
+      }
+      pthread_mutex_unlock(&g.mutex);
+      if (written <= 0) ok = 0;
       free(json);
     } else
       ok = 0;
@@ -442,9 +547,25 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
     if (!success) ok = 0;
   } else if (!strcmp(type->valuestring, "webrtc/candidate")) {
     ok = ++s->candidates <= 128 && signaling_candidate(value->valuestring) == 0;
+    if (ok) {
+      pthread_mutex_lock(&g.mutex);
+      Viewer* v = find_peer(s->id);
+      ok = v != NULL;
+      if (v && v->ice)
+        ok = k2_ice_candidate(v->ice, value->valuestring) == 0;
+      else if (v && v->configured && !v->pc) {
+        if (v->early_count == 16)
+          ok = 0;
+        else
+          strcpy(v->early_candidates[v->early_count++], value->valuestring);
+      }
+      pthread_mutex_unlock(&g.mutex);
+      wake_loop();
+    }
   } else
     ok = 0;
   // Incoming authenticated ICE checks discover peer-reflexive endpoints, including mDNS peers.
+  wipe_signal(o);
   cJSON_Delete(o);
   return ok;
 }
@@ -456,6 +577,7 @@ static void websocket_close(const struct mg_connection* c, void* data) {
   Viewer* v = find_peer(s->id);
   if (v && v->ws == c) release_peer(v);
   pthread_mutex_unlock(&g.mutex);
+  explicit_bzero(s, sizeof(*s));
   free(s);
   mg_set_user_connection_data(c, NULL);
 }
@@ -547,14 +669,54 @@ int main(int argc, char** argv) {
         Viewer* v = &g.peers[i];
         PeerConnectionState state = v->pc ? peer_connection_get_state(v->pc) : PEER_CONNECTION_NEW;
         if (state == PEER_CONNECTION_CLOSED || state == PEER_CONNECTION_FAILED ||
-            ((!v->pc || state != PEER_CONNECTION_CONNECTED) && now - v->created > 20000)) {
-          if (v->ws) k2_http_shutdown(v->ws);
+            ((!v->pc || state != PEER_CONNECTION_CONNECTED) &&
+             now - v->created > (v->configured ? 60000U : 20000U))) {
+          const char* reason =
+              state == PEER_CONNECTION_CLOSED ? "connection_closed"
+              : state == PEER_CONNECTION_FAILED
+                  ? (v->ice && strcmp(k2_ice_error(v->ice), "none") ? k2_ice_error(v->ice)
+                                                                    : "transport_failed")
+              : !v->pc                   ? "offer_timeout"
+              : k2_peer_ice_ready(v->pc) ? "dtls_timeout"
+                                         : "ice_timeout";
+          fprintf(stderr, "Viewer %u: released (%s)\n", v->id, reason);
+          if (v->ws) {
+            char* report = session_json(
+                v, v->id, state == PEER_CONNECTION_CLOSED ? "closed" : "failed", reason);
+            if (report) {
+              mg_websocket_write((struct mg_connection*)v->ws, 1, report, strlen(report));
+              free(report);
+            }
+            k2_http_shutdown(v->ws);
+          }
           release_peer(v);
           continue;
         }
+        if (v->ice) {
+          k2_ice_tick(v->ice);
+          char candidate[256];
+          while (v->answer_sent && k2_ice_local_candidate(v->ice, candidate, sizeof(candidate))) {
+            cJSON* message = cJSON_CreateObject();
+            cJSON_AddStringToObject(message, "type", "webrtc/candidate");
+            cJSON_AddStringToObject(message, "value", candidate);
+            cJSON_AddStringToObject(message, "sdpMid", v->video_mid);
+            cJSON_AddNumberToObject(message, "sdpMLineIndex", v->video_mline);
+            char* json = cJSON_PrintUnformatted(message);
+            if (json) {
+              mg_websocket_write((struct mg_connection*)v->ws, 1, json, strlen(json));
+              free(json);
+            }
+            cJSON_Delete(message);
+          }
+        }
+        if (v->pc && k2_peer_ice_ready(v->pc) && !v->ice_connected) {
+          v->ice_connected = 1;
+          fprintf(stderr, "Viewer %u: ICE connected; DTLS negotiating\n", v->id);
+        }
         if (v->pc) {
           fds[nfds++] = (struct pollfd){.fd = k2_peer_socket_fd(v->pc), .events = POLLIN};
-          if (state != PEER_CONNECTION_CONNECTED) timeout = 20;
+          if (state != PEER_CONNECTION_CONNECTED && (!v->ice || k2_ice_ready(v->ice) > 0))
+            timeout = 20;
         }
       }
     unsigned rtsp = rtsp_viewers(&g.rtsp);

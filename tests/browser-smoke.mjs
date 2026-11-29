@@ -19,14 +19,21 @@ const chrome = option('--chrome', 'google-chrome');
 const changing = args.includes('--expect-changing-frames');
 const holdSeconds = Number(option('--hold-seconds', '0'));
 const httpMode = args.includes('--http');
+const relayOnly = args.includes('--relay-only');
+const expectICEFailure = args.includes('--expect-ice-failure');
+if(expectICEFailure && !relayOnly) throw new Error('Expected ICE failure requires relay fixture mode');
+if(relayOnly && base.hostname !== '127.0.0.1') throw new Error('Relay fixture mode requires loopback');
 const bridgeMode = args.includes('--bridge');
 const clients = Number(option('--clients', '4'));
+const iceConfigPath = option('--ice-config', null);
+const iceConfig = iceConfigPath ? JSON.parse(await readFile(iceConfigPath, 'utf8')) : args.includes('--ice') ? {iceServers: []} : null;
 if (!Number.isInteger(holdSeconds) || holdSeconds < 0 || holdSeconds > 30 ||
     !Number.isInteger(clients) || clients < 1 || clients > 4) {
     throw new Error('Use --hold-seconds 0..30 and --clients 1..4');
 }
 const profile = await mkdtemp(join(tmpdir(), 'k2-camera-browser-'));
 const proc = spawn(chrome, [
+    ...(relayOnly ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
     '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--no-proxy-server',
@@ -86,7 +93,7 @@ try {
         if (ready.result.value === 'complete') break;
         await wait(100);
     }
-    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode, bridgeMode})})`;
+    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode, bridgeMode, iceConfig, relayOnly, expectICEFailure})})`;
     const result = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'Browser test failed');
     console.log(JSON.stringify(result.result.value));
@@ -129,6 +136,7 @@ async function browserCheck(base, source, changing, options = {}) {
         endpoint.searchParams.set('src', source);
         const ws = options.httpMode ? null : new WebSocket(endpoint);
         const peer = {pc, ws, video, error: null, bridge: options.bridgeMode && peers.length % 2 === 0};
+        peer.candidateTypes = []; peer.viewerCandidates=[];
         peers.push(peer);
         const transceiver = pc.addTransceiver('video', {direction: 'recvonly'});
         if (peers.length % 2 === 0) pc.addTransceiver('audio', {direction: 'recvonly'});
@@ -144,13 +152,18 @@ async function browserCheck(base, source, changing, options = {}) {
             try {
                 const message = JSON.parse(event.data);
                 if (message.type === 'error') throw new Error(message.value);
-                if (message.type === 'webrtc/session') {
+                if (message.type === 'webrtc/config') {
+                    peer.configured = message.value.version === 1;
+                } else if (message.type === 'webrtc/session') {
                     peer.session = message.value;
                 } else if (message.type === 'webrtc/answer') {
-                    await pc.setRemoteDescription({type: 'answer', sdp: message.value});
+                    const sdp = options.relayOnly ? message.value.split('\r\n').filter(line=>!line.startsWith('a=candidate:')).join('\r\n') : message.value;
+                    await pc.setRemoteDescription({type: 'answer', sdp});
                     for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
                 } else if (message.type === 'webrtc/candidate') {
-                    const candidate = {candidate: message.value, sdpMLineIndex: 0};
+                    peer.candidateTypes.push(message.value.match(/ typ (host|srflx|prflx|relay)/)?.[1] || 'end');
+                    const candidate = message.value ? {candidate: message.value, sdpMid:message.sdpMid ?? null, sdpMLineIndex:message.sdpMLineIndex ?? 0} : null;
+                    if (options.relayOnly && candidate && !candidate.candidate.includes(' typ relay')) return;
                     if (pc.remoteDescription) await pc.addIceCandidate(candidate);
                     else candidates.push(candidate);
                 }
@@ -161,9 +174,20 @@ async function browserCheck(base, source, changing, options = {}) {
             ws.send(JSON.stringify({type: 'webrtc/session', value: ''}));
             await until(() => peer.session?.version === 1 && peer.session.id > 0, 'session identity');
         }
+        if (options.iceConfig) {
+            ws.send(JSON.stringify({type: 'webrtc/config', value: options.iceConfig}));
+            await until(() => peer.configured, 'session ICE configuration');
+        }
         pc.onicecandidate = e => {
-            if (e.candidate && ws?.readyState === WebSocket.OPEN)
-                ws.send(JSON.stringify({type: 'webrtc/candidate', value: e.candidate.candidate}));
+            if(e.candidate) peer.viewerCandidates.push({type:e.candidate.type,mdns:e.candidate.address?.endsWith(".local")});
+            if (!e.candidate && options.iceConfig && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'webrtc/candidate',value:''}));
+            if (e.candidate && ws?.readyState === WebSocket.OPEN) {
+                let value=e.candidate.candidate;
+                // The loopback TURN fixture sees Chrome's UDP source as loopback,
+                // although Chrome advertises the machine's LAN interface address.
+                if(options.relayOnly) {const fields=value.split(' ');fields[4]='127.0.0.1';value=fields.join(' ');}
+                ws.send(JSON.stringify({type: 'webrtc/candidate', value}));
+            }
         };
         await pc.setLocalDescription(await pc.createOffer());
         if (options.httpMode) {
@@ -176,16 +200,24 @@ async function browserCheck(base, source, changing, options = {}) {
             await pc.setRemoteDescription({type:'answer', sdp:await response.text()});
         } else {
             // Fluidd sends the offer immediately and trickles candidates afterward.
-            ws.send(JSON.stringify({type: 'webrtc/offer', value: pc.localDescription.sdp}));
+            ws.send(JSON.stringify({type: 'webrtc/offer', value: options.relayOnly ? pc.localDescription.sdp.split('\r\n').filter(line=>!line.startsWith('a=candidate:')).join('\r\n') : pc.localDescription.sdp}));
         }
         try { await decoded(peer, 8); } catch (error) {
+            if (ws?.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({type:'webrtc/session',value:''})); await pause(200);
+            }
             const reports = [...(await pc.getStats()).values()];
-            throw new Error(error.message + ' ' + JSON.stringify({connection:pc.connectionState, ice:pc.iceConnectionState,  transport:reports.filter(r=>r.type==='transport').map(r=>({dtls:r.dtlsState,bytes:r.bytesReceived})), inbound:reports.filter(r=>r.type==='inbound-rtp').map(r=>({frames:r.framesDecoded,packets:r.packetsReceived}))}));
+            if (options.expectICEFailure && !peer.candidateTypes.includes('relay') && !reports.some(r=>r.type==='inbound-rtp' && r.framesDecoded>0)) {
+                await until(async()=>ws.readyState===WebSocket.CLOSED && (await (await fetch(new URL('api/status',base))).json()).viewers===0,'failed relay released session',20000);
+                peer.expectedFailure=true;return peer;
+            }
+            throw new Error(error.message + ' ' + JSON.stringify({service:peer.session,candidates:peer.candidateTypes,viewer_candidates:peer.viewerCandidates,connection:pc.connectionState, ice:pc.iceConnectionState,  transport:reports.filter(r=>r.type==='transport').map(r=>({dtls:r.dtlsState,bytes:r.bytesReceived})), inbound:reports.filter(r=>r.type==='inbound-rtp').map(r=>({frames:r.framesDecoded,packets:r.packetsReceived}))}));
         }
         if (peer.bridge) {
             peer.session = null;
             ws.send(JSON.stringify({type: 'webrtc/session', value: ''}));
             await until(() => peer.session?.state?.toLowerCase().includes('connected'), 'session connected state');
+            if (options.relayOnly && peer.session.ice?.local_candidate_type !== 'relay') throw new Error('Camera did not select local TURN relay');
         }
         return peer;
     }
@@ -236,6 +268,10 @@ async function browserCheck(base, source, changing, options = {}) {
     async function metrics(peer) {
         const reports = [...(await peer.pc.getStats()).values()];
         const inbound = reports.find(r => r.type === 'inbound-rtp' && r.kind === 'video');
+        const transport = reports.find(r=>r.type==='transport');
+        const pair=reports.find(r=>r.id===transport?.selectedCandidatePairId);
+        const remote=reports.find(r=>r.id===pair?.remoteCandidateId);
+        if(options.relayOnly && remote?.candidateType!=='relay') throw new Error('Browser did not select camera relay candidate');
         return {frames: inbound?.framesDecoded || 0, width:peer.video.videoWidth, height:peer.video.videoHeight, received: inbound?.framesReceived, fps:inbound?.framesPerSecond, keys:inbound?.keyFramesDecoded, dropped:inbound?.framesDropped, packets: inbound?.packetsReceived || 0,
             lost: inbound?.packetsLost || 0, bytes: inbound?.bytesReceived || 0,
             cipher: reports.find(r => r.type === 'transport')?.srtpCipher || ''};
@@ -258,6 +294,7 @@ async function browserCheck(base, source, changing, options = {}) {
                             'invalid signaling released session');
             }
         }
+        if(options.expectICEFailure) {const peer=await connect();if(!peer.expectedFailure) throw new Error('Invalid TURN credential unexpectedly connected');return {invalid_turn_credentials_rejected:true,session_released:true};}
         if (options.holdSeconds) {
             await Promise.all(Array.from({length: options.clients}, () => connect()));
             const initial = await Promise.all(peers.map(metrics));
@@ -274,7 +311,7 @@ async function browserCheck(base, source, changing, options = {}) {
                 cipher: m.cipher,
             }));
             if (progress.some(m => m.decoded_frames < options.holdSeconds * 10)) throw new Error('Playback frame rate below test minimum');
-            return {clients: options.clients, seconds: options.holdSeconds, viewers: progress};
+            return {clients: options.clients, seconds: options.holdSeconds, viewers: progress, ice_paths: peers.filter(p=>p.bridge).map(p=>p.session?.ice)};
         }
         await Promise.all([connect(), connect(), connect()]);
         // Add the fourth viewer after capture is already running.
