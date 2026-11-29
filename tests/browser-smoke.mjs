@@ -32,22 +32,25 @@ const proc = spawn(chrome, [
     '--disable-component-update', '--disable-sync', '--no-proxy-server',
     '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`, 'about:blank',
-], {stdio: ['ignore', 'ignore', 'ignore']});
+], {stdio: ['ignore', 'ignore', 'pipe']});
+let chromeDiagnostics = '';
+proc.stderr.on('data', data => { chromeDiagnostics = (chromeDiagnostics + data.toString()).slice(-8192); });
 let socket;
 let startupError;
 proc.on('error', error => { startupError = error; });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
     let port;
-    for (let i = 0; i < 100; i++) {
+    const startupDeadline = Date.now() + 30000;
+    while (Date.now() < startupDeadline) {
         if (startupError) throw startupError;
-        if (proc.exitCode !== null) throw new Error('Chrome exited during startup');
+        if (proc.exitCode !== null) throw new Error('Chrome exited during startup: ' + chromeDiagnostics);
         try {
             port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
             break;
         } catch { await wait(100); }
     }
-    if (!port) throw new Error('Chrome DevTools did not become ready');
+    if (!port) throw new Error('Chrome DevTools did not become ready within 30 seconds: ' + chromeDiagnostics);
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
