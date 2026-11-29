@@ -1,0 +1,490 @@
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -25,6 +25,7 @@
+ 
+ int agent_create(Agent* agent) {
+   int ret;
++  agent->udp_sockets[0].fd = agent->udp_sockets[1].fd = -1;
+   if ((ret = udp_socket_open(&agent->udp_sockets[0], AF_INET, 0)) < 0) {
+     LOGE("Failed to create UDP socket.");
+     return ret;
+@@ -90,7 +91,7 @@
+     // timeout
+   } else {
+     for (i = 0; i < 2; i++) {
+-      if (FD_ISSET(agent->udp_sockets[i].fd, &rfds)) {
++      if (agent->udp_sockets[i].fd >= 0 && FD_ISSET(agent->udp_sockets[i].fd, &rfds)) {
+         memset(buf, 0, len);
+         ret = udp_socket_recvfrom(&agent->udp_sockets[i], addr, buf, len);
+         break;
+@@ -372,6 +373,25 @@
+         memcpy(agent->transaction_id, header->transaction_id, sizeof(header->transaction_id));
+         agent_create_binding_response(agent, &msg, addr);
+         agent_socket_send(agent, addr, msg.buf, msg.size);
++        // A controlled peer learns mDNS/NAT-hidden endpoints from authenticated
++        // USE-CANDIDATE requests rather than resolving attacker-supplied names.
++        int nominated = 0;
++        for (size_t pos = sizeof(StunHeader); pos + 4 <= stun_msg->size;) {
++          StunAttribute *a = (StunAttribute *)(stun_msg->buf + pos);
++          if (ntohs(a->type) == STUN_ATTR_TYPE_USE_CANDIDATE) nominated = 1;
++          pos += 4 + ((ntohs(a->length) + 3) & ~3U);
++        }
++        if (agent->mode == AGENT_MODE_CONTROLLED && nominated &&
++            agent->local_candidates_count && !agent->selected_pair) {
++          IceCandidate *remote = &agent->remote_candidates[0];
++          ice_candidate_create(remote, 0, ICE_CANDIDATE_TYPE_PRFLX, addr);
++          agent->remote_candidates_count = 1;
++          agent->candidate_pairs[0] = (IceCandidatePair){
++            .local = &agent->local_candidates[0], .remote = remote,
++            .state = ICE_CANDIDATE_STATE_SUCCEEDED};
++          agent->candidate_pairs_num = 1;
++          agent->nominated_pair = agent->selected_pair = &agent->candidate_pairs[0];
++        }
+       }
+       break;
+     default:
+@@ -400,7 +420,7 @@
+   int ret = -1;
+   StunMessage stun_msg;
+   Address addr;
+-  if ((ret = agent_socket_recv(agent, &addr, buf, len)) > 0 && stun_probe(buf, len) == 0) {
++  if ((ret = agent_socket_recv(agent, &addr, buf, len)) > 0 && stun_probe(buf, ret) == 0) {
+     memcpy(stun_msg.buf, buf, ret);
+     stun_msg.size = ret;
+     stun_parse_msg_buf(&stun_msg);
+@@ -491,6 +511,11 @@
+ }
+ 
+ int agent_connectivity_check(Agent* agent) {
++  if (agent->mode == AGENT_MODE_CONTROLLED) {
++    uint8_t packet[1400];
++    agent_recv(agent, packet, sizeof(packet));
++    return agent->selected_pair ? 0 : -1;
++  }
+   char addr_string[ADDRSTRLEN];
+   uint8_t buf[1400];
+ 
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -70,15 +70,9 @@
+     return pc->agent_ret;
+   }
+ 
+-  while (recv_max < CONFIG_TLS_READ_TIMEOUT && pc->state == PEER_CONNECTION_CHECKING) {
+-    ret = agent_recv(&pc->agent, buf, len);
+-
+-    if (ret > 0) {
+-      break;
+-    }
+-
+-    recv_max++;
+-  }
++  (void)recv_max;
++  ret = agent_recv(&pc->agent, buf, len);
++  return ret > 0 ? ret : MBEDTLS_ERR_SSL_WANT_READ;
+   return ret;
+ }
+ 
+@@ -94,7 +88,9 @@
+   RtcpHeader* rtcp_header;
+   size_t pos = 0;
+ 
+-  while (pos < len) {
++  while (pos + sizeof(RtcpHeader) <= len) {
++    size_t packet_size = 4 * (((size_t)buf[pos+2] << 8) | buf[pos+3]) + 4;
++    if (packet_size > len - pos || packet_size < 4) return;
+     rtcp_header = (RtcpHeader*)(buf + pos);
+ 
+     switch (rtcp_header->type) {
+@@ -164,7 +160,7 @@
+ 
+   memcpy(&pc->config, config, sizeof(PeerConfiguration));
+ 
+-  agent_create(&pc->agent);
++  if (agent_create(&pc->agent) < 0) { free(pc); return NULL; }
+ 
+   memset(&pc->sctp, 0, sizeof(pc->sctp));
+ 
+@@ -323,7 +319,7 @@
+ 
+         if (rtcp_probe(pc->agent_buf, pc->agent_ret)) {
+           LOGD("Got RTCP packet");
+-          dtls_srtp_decrypt_rtcp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret);
++          if (dtls_srtp_decrypt_rtcp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret)) break;
+           peer_connection_incoming_rtcp(pc, pc->agent_buf, pc->agent_ret);
+ 
+         } else if (dtls_srtp_probe(pc->agent_buf)) {
+@@ -337,7 +333,7 @@
+         } else if (rtp_packet_validate(pc->agent_buf, pc->agent_ret)) {
+           LOGD("Got RTP packet");
+ 
+-          dtls_srtp_decrypt_rtp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret);
++          if (dtls_srtp_decrypt_rtp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret)) break;
+ 
+           ssrc = rtp_get_ssrc(pc->agent_buf);
+           if (ssrc == pc->remote_assrc) {
+@@ -628,3 +624,29 @@
+ 
+ // Isolated test hook: integrate the IPv4 ICE socket with camera polling.
+ int k2_peer_socket_fd(PeerConnection* pc) { return pc->agent.udp_sockets[0].fd; }
++
++// Service adapters: called with the application's transport mutex held.
++const char *k2_peer_answer_transport(PeerConnection *pc, const char *remote,
++                                     int server, const char *ip, int port,
++                                     int payload_type, int fps) {
++  udp_socket_close(&pc->agent.udp_sockets[0]);
++  UdpSocket *udp = &pc->agent.udp_sockets[0];
++  memset(&udp->bind_addr, 0, sizeof(udp->bind_addr));
++  if (!addr_from_string(ip, &udp->bind_addr)) return NULL;
++  udp->bind_addr.sin.sin_family = AF_INET;
++  addr_set_port(&udp->bind_addr, port);
++  udp->fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++  if (udp->fd < 0) return NULL;
++  if (bind(udp->fd, (struct sockaddr *)&udp->bind_addr.sin,
++           sizeof(struct sockaddr_in)) < 0) { udp_socket_close(udp); return NULL; }
++  peer_connection_set_local_description(pc, NULL, server ? SDP_TYPE_OFFER : SDP_TYPE_ANSWER);
++  if (!pc->agent.local_candidates_count) return NULL;
++  Address *local = &pc->agent.local_candidates[0].addr;
++  if (addr_from_string(ip, local) == 0) return NULL;
++  addr_set_port(local, pc->agent.udp_sockets[0].bind_addr.port);
++  pc->agent.mode = AGENT_MODE_CONTROLLED;
++  pc->vrtp_encoder.type = payload_type;
++  pc->vrtp_encoder.timestamp_increment = 90000 / fps;
++  peer_connection_set_remote_description(pc, remote, SDP_TYPE_OFFER);
++  return peer_connection_create_sdp(pc, SDP_TYPE_OFFER);
++}
+--- a/src/dtls_srtp.c
++++ b/src/dtls_srtp.c
+@@ -599,75 +599,36 @@
+ static int dtls_srtp_do_handshake(DtlsSrtp* dtls_srtp) {
+   int ret;
+ 
+-  static mbedtls_timing_delay_context timer;
+-
+-  mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &timer, mbedtls_timing_set_delay, mbedtls_timing_get_delay);
+-
++  mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &dtls_srtp->timer,
++    mbedtls_timing_set_delay, mbedtls_timing_get_delay);
+ #if CONFIG_MBEDTLS_2_X
+   mbedtls_ssl_conf_export_keys_ext_cb(&dtls_srtp->conf, dtls_srtp_key_derivation_cb, dtls_srtp);
+ #else
+   mbedtls_ssl_set_export_keys_cb(&dtls_srtp->ssl, dtls_srtp_key_derivation_cb, dtls_srtp);
+ #endif
+-
+   mbedtls_ssl_set_bio(&dtls_srtp->ssl, dtls_srtp, dtls_srtp->udp_send, dtls_srtp->udp_recv, NULL);
+-
+-  do {
+-    ret = mbedtls_ssl_handshake(&dtls_srtp->ssl);
+-
+-  } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
+-
+-  return ret;
+-}
+-
+-static int dtls_srtp_handshake_server(DtlsSrtp* dtls_srtp) {
+-  int ret;
+-
+-  while (1) {
+-    unsigned char client_ip[] = "test";
+-
+-    ret = mbedtls_ssl_session_reset(&dtls_srtp->ssl);
+-    if (ret != 0) {
+-      LOGE("mbedtls_ssl_session_reset failed -0x%.4x", (unsigned int)-ret);
+-      break;
+-    }
+-
+-    ret = mbedtls_ssl_set_client_transport_id(&dtls_srtp->ssl, client_ip, sizeof(client_ip));
+-    if (ret != 0) {
+-      LOGE("mbedtls_ssl_set_client_transport_id failed -0x%.4x", (unsigned int)-ret);
+-      break;
+-    }
+-
+-    ret = dtls_srtp_do_handshake(dtls_srtp);
+-
+-    if (ret == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
+-      LOGD("DTLS hello verification requested");
+-
+-    } else if (ret != 0) {
+-      LOGE("failed! mbedtls_ssl_handshake returned -0x%.4x", (unsigned int)-ret);
+-
+-      break;
+-
+-    } else {
+-      break;
+-    }
+-  }
+-
+-  LOGD("DTLS server handshake done");
+-
+-  return ret;
+-}
+-
+-static int dtls_srtp_handshake_client(DtlsSrtp* dtls_srtp) {
+-  int ret;
+-
+-  ret = dtls_srtp_do_handshake(dtls_srtp);
+-  if (ret != 0) {
+-    LOGE("failed! mbedtls_ssl_handshake returned -0x%.4x\n\n", (unsigned int)-ret);
+-  }
+-
+-  LOGD("DTLS client handshake done");
+-
+-  return ret;
++  ret = mbedtls_ssl_handshake(&dtls_srtp->ssl);
++
++  return ret;
++}
++
++static int dtls_srtp_handshake_server(DtlsSrtp* d) {
++  if (!d->handshake_started) {
++    unsigned char transport_id[] = "k2-camera";
++    if (mbedtls_ssl_session_reset(&d->ssl) ||
++        mbedtls_ssl_set_client_transport_id(&d->ssl, transport_id, sizeof(transport_id))) return -1;
++    memset(&d->timer, 0, sizeof(d->timer));
++    d->handshake_started = 1;
++  }
++  int ret = dtls_srtp_do_handshake(d);
++  if (ret == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
++    d->handshake_started = 0;
++    return MBEDTLS_ERR_SSL_WANT_READ;
++  }
++  return ret;
++}
++static int dtls_srtp_handshake_client(DtlsSrtp* d) {
++  return dtls_srtp_do_handshake(d);
+ }
+ 
+ int dtls_srtp_handshake(DtlsSrtp* dtls_srtp, Address* addr, const char* remote_fingerprint) {
+@@ -745,12 +706,12 @@
+   return (buf[0] == 0x17);
+ }
+ 
+-void dtls_srtp_decrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes) {
+-  srtp_unprotect(dtls_srtp->srtp_in, packet, bytes);
+-}
+-
+-void dtls_srtp_decrypt_rtcp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes) {
+-  srtp_unprotect_rtcp(dtls_srtp->srtp_in, packet, bytes);
++int dtls_srtp_decrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes) {
++  return srtp_unprotect(dtls_srtp->srtp_in, packet, bytes);
++}
++
++int dtls_srtp_decrypt_rtcp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes) {
++  return srtp_unprotect_rtcp(dtls_srtp->srtp_in, packet, bytes);
+ }
+ 
+ int dtls_srtp_encrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes) {
+--- a/src/dtls_srtp.h
++++ b/src/dtls_srtp.h
+@@ -1,3 +1,4 @@
++#include "mbedtls/timing.h"
+ #ifndef DTLS_SRTP_H_
+ #define DTLS_SRTP_H_
+ 
+@@ -51,6 +52,8 @@
+ } DtlsSrtpState;
+ 
+ typedef struct DtlsSrtp {
++  mbedtls_timing_delay_context timer;
++  int handshake_started;
+   // MbedTLS
+   mbedtls_ssl_context ssl;
+   mbedtls_ssl_config conf;
+@@ -103,9 +106,9 @@
+ 
+ int dtls_srtp_probe(uint8_t* buf);
+ 
+-void dtls_srtp_decrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes);
++int dtls_srtp_decrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes);
+ 
+-void dtls_srtp_decrypt_rtcp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes);
++int dtls_srtp_decrypt_rtcp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes);
+ 
+ int dtls_srtp_encrypt_rtp_packet(DtlsSrtp* dtls_srtp, uint8_t* packet, int* bytes);
+ 
+--- a/src/stun.c
++++ b/src/stun.c
+@@ -315,6 +315,24 @@
+     return -1;
+   }
+ 
++  size_t total = sizeof(StunHeader) + ntohs(header->length);
++  if (total != size || (ntohs(header->length) & 3)) return -1;
++  for (size_t pos = sizeof(StunHeader); pos < total;) {
++    if (pos + sizeof(StunAttribute) > total) return -1;
++    StunAttribute *a = (StunAttribute *)(buf + pos);
++    size_t n = ntohs(a->length), type = ntohs(a->type);
++    if (n > total - pos - sizeof(StunAttribute)) return -1;
++    if ((type == STUN_ATTR_TYPE_USERNAME && n >= 128) ||
++        ((type == STUN_ATTR_TYPE_REALM || type == STUN_ATTR_TYPE_NONCE) && n >= 64) ||
++        (type == STUN_ATTR_TYPE_MESSAGE_INTEGRITY && n != 20) ||
++        (type == STUN_ATTR_TYPE_FINGERPRINT && n != 4)) return -1;
++    if (type == STUN_ATTR_TYPE_MAPPED_ADDRESS || type == STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS ||
++        type == STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS) {
++      if (n < 8 || (a->value[1] != 1 && a->value[1] != 2) ||
++          (a->value[1] == 2 && n < 20)) return -1;
++    }
++    pos += sizeof(StunAttribute) + ((n + 3) & ~3U);
++  }
+   return 0;
+ }
+ 
+--- a/src/rtp.c
++++ b/src/rtp.c
+@@ -48,113 +48,50 @@
+   return ntohl(rtp_header->ssrc);
+ }
+ 
+-static int rtp_encoder_encode_h264_single(RtpEncoder* rtp_encoder, uint8_t* buf, size_t size) {
+-  RtpPacket* rtp_packet = (RtpPacket*)rtp_encoder->buf;
+-
+-  rtp_header_init(&rtp_packet->header, rtp_encoder->type);
+-  rtp_packet->header.seq_number = htons(rtp_encoder->seq_number);
+-  rtp_encoder->seq_number++;
+-  rtp_packet->header.timestamp = htonl(rtp_encoder->timestamp);
+-  rtp_packet->header.ssrc = htonl(rtp_encoder->ssrc);
+-
+-  // I frame and P frame
+-  if ((*buf & 0x1f) == 0x05 || (*buf & 0x1f) == 0x01) {
+-    rtp_header_set_marker(&rtp_packet->header);
+-    rtp_encoder->timestamp += rtp_encoder->timestamp_increment;
+-  }
+-#if 0
+-  LOGI("markbit: %d, timestamp: %d, nalu type: %d", rtp_packet->header.markerbit, rtp_encoder->timestamp, buf[0] & 0x1f);
+-#endif
+-
+-  memcpy(rtp_packet->payload, buf, size);
+-  rtp_encoder->on_packet(rtp_encoder->buf, size + sizeof(RtpHeader), rtp_encoder->user_data);
+-  return 0;
+-}
+-
+-static int rtp_encoder_encode_h264_fu_a(RtpEncoder* rtp_encoder, uint8_t* buf, size_t size) {
+-  RtpPacket* rtp_packet = (RtpPacket*)rtp_encoder->buf;
+-
+-  rtp_header_init(&rtp_packet->header, rtp_encoder->type);
+-  rtp_packet->header.timestamp = htonl(rtp_encoder->timestamp);
+-  rtp_packet->header.ssrc = htonl(rtp_encoder->ssrc);
+-  uint8_t type = buf[0] & 0x1f;
+-  uint8_t nri = (buf[0] & 0x60) >> 5;
+-  buf = buf + 1;
+-  size = size - 1;
+-
+-  // increase timestamp if I, P frame
+-  if (type == 0x05 || type == 0x01) {
+-    rtp_encoder->timestamp += rtp_encoder->timestamp_increment;
+-  }
+-
+-  NaluHeader* fu_indicator = (NaluHeader*)rtp_packet->payload;
+-  FuHeader* fu_header = (FuHeader*)rtp_packet->payload + sizeof(NaluHeader);
+-  fu_header->s = 1;
+-
+-  while (size > 0) {
+-    fu_indicator->type = FU_A;
+-    fu_indicator->nri = nri;
+-    fu_indicator->f = 0;
+-    fu_header->type = type;
+-    fu_header->r = 0;
+-    rtp_packet->header.seq_number = htons(rtp_encoder->seq_number);
+-    rtp_encoder->seq_number++;
+-
+-    if (size <= FU_PAYLOAD_SIZE) {
+-      fu_header->e = 1;
+-      rtp_header_set_marker(&rtp_packet->header);
+-      memcpy(rtp_packet->payload + sizeof(NaluHeader) + sizeof(FuHeader), buf, size);
+-      rtp_encoder->on_packet(rtp_encoder->buf, size + sizeof(RtpHeader) + sizeof(NaluHeader) + sizeof(FuHeader), rtp_encoder->user_data);
+-      break;
+-    }
+-
+-    fu_header->e = 0;
+-
+-    memcpy(rtp_packet->payload + sizeof(NaluHeader) + sizeof(FuHeader), buf, FU_PAYLOAD_SIZE);
+-    rtp_encoder->on_packet(rtp_encoder->buf, CONFIG_MTU, rtp_encoder->user_data);
+-    size -= FU_PAYLOAD_SIZE;
+-    buf += FU_PAYLOAD_SIZE;
+-
+-    fu_header->s = 0;
+-  }
+-  return 0;
+-}
+-
+-static uint8_t* h264_find_nalu(uint8_t* buf_start, uint8_t* buf_end) {
+-  uint8_t* p = buf_start + 2;
+-
+-  while (p < buf_end) {
+-    if (*(p - 2) == 0x00 && *(p - 1) == 0x00 && *p == 0x01)
+-      return p + 1;
+-    p++;
+-  }
+-
+-  return buf_end;
+-}
+-
+-static int rtp_encoder_encode_h264(RtpEncoder* rtp_encoder, uint8_t* buf, size_t size) {
+-  uint8_t* buf_end = buf + size;
+-  uint8_t *pstart, *pend;
+-  size_t nalu_size;
+-
+-  for (pstart = h264_find_nalu(buf, buf_end); pstart < buf_end; pstart = pend) {
+-    pend = h264_find_nalu(pstart, buf_end);
+-    nalu_size = pend - pstart;
+-
+-    if (pend != buf_end)
+-      nalu_size--;
+-
+-    while (pstart[nalu_size - 1] == 0x00)
+-      nalu_size--;
+-
+-    if (nalu_size <= RTP_PAYLOAD_SIZE) {
+-      rtp_encoder_encode_h264_single(rtp_encoder, pstart, nalu_size);
+-
++static void h264_packet(RtpEncoder *encoder, const uint8_t *payload, size_t size, int marker) {
++  RtpHeader *header = (RtpHeader *)encoder->buf;
++  rtp_header_init(header, encoder->type);
++  header->seq_number = htons(encoder->seq_number++);
++  header->timestamp = htonl(encoder->timestamp);
++  header->ssrc = htonl(encoder->ssrc);
++  if (marker) rtp_header_set_marker(header);
++  if (payload != encoder->buf + sizeof(RtpHeader))
++    memcpy(encoder->buf + sizeof(RtpHeader), payload, size);
++  encoder->on_packet(encoder->buf, sizeof(RtpHeader) + size, encoder->user_data);
++}
++static uint8_t *h264_find_nalu(uint8_t *start, uint8_t *end) {
++  for (uint8_t *p = start; p + 3 < end; ++p)
++    if (p[0] == 0 && p[1] == 0 && p[2] == 1) return p + 3;
++  return end;
++}
++static int rtp_encoder_encode_h264(RtpEncoder *encoder, uint8_t *buf, size_t size) {
++  uint8_t *end = buf + size, *last_vcl = NULL;
++  for (uint8_t *p = h264_find_nalu(buf,end); p < end; p = h264_find_nalu(p,end))
++    if ((*p & 31) == 1 || (*p & 31) == 5) last_vcl = p;
++  uint8_t *fragment = encoder->buf + sizeof(RtpHeader);
++  for (uint8_t *p = h264_find_nalu(buf,end), *next; p < end; p = next) {
++    next = h264_find_nalu(p,end);
++    uint8_t *tail = next;
++    if (next < end) { tail -= 3; if (tail > p && tail[-1] == 0) --tail; }
++    while (tail > p && tail[-1] == 0) --tail;
++    size_t n = (size_t)(tail-p);
++    if (!n || (*p & 31) == 9 || (*p & 31) == 12) continue;
++    if (n <= RTP_PAYLOAD_SIZE) {
++      h264_packet(encoder,p,n,p==last_vcl);
+     } else {
+-      rtp_encoder_encode_h264_fu_a(rtp_encoder, pstart, nalu_size);
+-    }
+-  }
+-
++      size_t at = 1;
++      while (at < n) {
++        size_t bytes = n-at;
++        if (bytes > FU_PAYLOAD_SIZE) bytes = FU_PAYLOAD_SIZE;
++        fragment[0] = (p[0]&0xe0) | FU_A;
++        fragment[1] = (p[0]&31) | (at==1?0x80:0) | (at+bytes==n?0x40:0);
++        memcpy(fragment+2,p+at,bytes);
++        h264_packet(encoder,fragment,bytes+2,p==last_vcl && at+bytes==n);
++        at += bytes;
++      }
++    }
++  }
++  if (last_vcl) encoder->timestamp += encoder->timestamp_increment;
+   return 0;
+ }
+ 

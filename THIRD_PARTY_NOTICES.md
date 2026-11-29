@@ -4,6 +4,8 @@ Project code is MIT licensed. Dependencies retain their original copyright and l
 
 | Component | Pinned revision | License selection / notice |
 | --- | --- | --- |
+| [CivetWeb](https://github.com/civetweb/civetweb) | `588860e30721bf5453b0440c390865a8e85dcae5` | [MIT and included component notices](licenses/civetweb.md); HTTP/WebSocket support, without SSL, CGI or Lua |
+| [cJSON](https://github.com/DaveGamble/cJSON) | `203a0dec6ff06e3842fa23a1bc9825aecf56b381` | [MIT](licenses/cjson.txt), copyright Dave Gamble and contributors |
 | [libpeer](https://github.com/sepfy/libpeer) | `5b849de378545c31d34759a145413846953e1366` | [MIT](licenses/libpeer.txt), copyright sepfy |
 | [libsrtp](https://github.com/cisco/libsrtp) | `90d05bf8980d16e4ac3f16c19b77e296c4bc207b` | [BSD-style license](licenses/libsrtp.txt), copyright Cisco and contributors |
 | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | `0fe989b6b514192783c469039edd325fd0989806` | [Apache-2.0 option](licenses/mbedtls.txt) of its dual license |
@@ -11,3 +13,5 @@ Project code is MIT licensed. Dependencies retain their original copyright and l
 | [mldsa-native](https://github.com/Mbed-TLS/mldsa-native) | `5772b4f4a0105694b1203abb582273f78fa951b7` | [Per-file terms and alternatives](licenses/mldsa-native.txt); Apache-2.0 selected where offered |
 
 Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries. No release package is produced by the initial prototype build.
+
+FFmpeg is an external snapshot decoder, invoked only on request. It is not bundled by this repository. Its build-specific license and notices remain applicable when it is packaged by the distribution.

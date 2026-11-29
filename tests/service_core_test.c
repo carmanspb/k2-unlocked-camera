@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "h264_cache.h"
+#include "rtp.h"
+#include "service_config.h"
+#include "signaling.h"
+#include "stun.h"
+#define CHECK(x)                                             \
+  do {                                                       \
+    if (!(x)) {                                              \
+      fprintf(stderr, "failed line %d: %s\n", __LINE__, #x); \
+      return 1;                                              \
+    }                                                        \
+  } while (0)
+static unsigned packets, markers, starts, ends;
+static uint32_t expected_timestamp;
+static int bad_packet;
+static void packet(uint8_t* p, size_t n, void* data) {
+  (void)data;
+  RtpHeader* h = (RtpHeader*)p;
+  packets++;
+  if (n < 14 || n > 1400 || ntohl(h->timestamp) != expected_timestamp || rtp_header_type(h) != 96)
+    bad_packet = 1;
+  if (h->mpt & 128) markers++;
+  if ((p[12] & 31) == 28) {
+    if (p[13] & 128) starts++;
+    if (p[13] & 64) ends++;
+    if ((p[13] & 31) != 5) bad_packet = 1;
+  }
+  // SRTP encrypts the payload in place; subsequent fragments must not reuse its bits.
+  memset(p + 12, 0xa5, n - 12);
+}
+static int test_packets(void) {
+  RtpEncoder encoder = {0};
+  rtp_encoder_init(&encoder, CODEC_H264, packet, NULL);
+  uint8_t data[6000];
+  memset(data, 0x55, sizeof(data));
+  const uint8_t prefix[] = {0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x65};
+  memcpy(data, prefix, sizeof(prefix));
+  data[4000] = 0;
+  data[4001] = 0;
+  data[4002] = 1;
+  data[4003] = 0x65;
+  rtp_encoder_encode(&encoder, data, sizeof(data));
+  CHECK(!bad_packet && packets >= 5 && starts == 2 && ends == 2 && markers == 1);
+  expected_timestamp = 6000;
+  markers = 0;
+  rtp_encoder_encode(&encoder, data, sizeof(data));
+  CHECK(!bad_packet && markers == 1 && encoder.timestamp == 12000);
+  return 0;
+}
+static int test_stun(void) {
+  uint8_t p[160] = {0};
+  p[4] = 0x21;
+  p[5] = 0x12;
+  p[6] = 0xa4;
+  p[7] = 0x42;
+  CHECK(stun_probe(p, 20) == 0);
+  CHECK(stun_probe(p, 19) != 0);
+  CHECK(stun_probe(p, 24) != 0);
+  p[3] = 8;
+  p[20] = 0x80;
+  p[21] = 0x28;
+  p[23] = 4;
+  CHECK(stun_probe(p, 28) == 0);
+  p[23] = 20;
+  CHECK(stun_probe(p, 28) != 0);
+  return 0;
+}
+static int test_cache(void) {
+  H264Cache cache;
+  CHECK(!h264_cache_init(&cache));
+  uint8_t header[] = {0, 0, 0, 1, 0x67, 0xaa, 0, 0, 0, 1, 0x68, 0xbb};
+  uint8_t idr[] = {0, 0, 0, 1, 0x65, 0xcc};
+  uint8_t predicted[] = {0, 0, 0, 1, 0x41, 0xdd};
+  h264_cache_push(&cache, header, sizeof(header));
+  h264_cache_push(&cache, idr, sizeof(idr));
+  CHECK(cache.frames == 1 && cache.size == sizeof(header) + sizeof(idr));
+  CHECK(h264_has(cache.data, cache.size, 7) && h264_has(cache.data, cache.size, 8));
+  h264_cache_push(&cache, predicted, sizeof(predicted));
+  CHECK(cache.frames == 2);
+  h264_cache_clear(&cache);
+  CHECK(cache.frames == 0 && cache.size == 0);
+  free(cache.data);
+  return 0;
+}
+static int test_config(void) {
+  ServiceConfig c;
+  char* args[] = {"camera"};
+  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920);
+  char path[] = "/tmp/k2-camera-config-XXXXXX";
+  int fd = mkstemp(path);
+  CHECK(fd >= 0);
+  const char* json = "{\"fps\":30,\"width\":1280,\"height\":720,\"max_viewers\":4}";
+  CHECK(write(fd, json, strlen(json)) == (ssize_t)strlen(json));
+  close(fd);
+  char* load[] = {"camera", "-c", path};
+  CHECK(!config_load(&c, 3, load) && c.fps == 30 && c.height == 720);
+  FILE* f = fopen(path, "w");
+  CHECK(f);
+  fputs("{\"fps\":true}", f);
+  fclose(f);
+  CHECK(config_load(&c, 3, load) < 0);
+  unlink(path);
+  return 0;
+}
+int main(void) {
+  CHECK(!test_packets());
+  CHECK(!test_stun());
+  CHECK(!test_cache());
+  CHECK(!test_config());
+  return 0;
+}
