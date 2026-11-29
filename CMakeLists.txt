@@ -24,15 +24,15 @@ find_program(PATCH_EXECUTABLE patch REQUIRED)
 include(ExternalProject)
 include(CTest)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libjuice-relay.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-ice.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-camera.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-service.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/civetweb-http.patch")
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libjuice-relay.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-ice.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-camera.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-service.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/civetweb-http.patch")
 
 set(UPSTREAM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libpeer")
 if(NOT EXISTS "${UPSTREAM}/third_party/mbedtls/tf-psa-crypto/CMakeLists.txt")
-  message(FATAL_ERROR "Initialize dependencies with build-support/bootstrap.sh")
+  message(FATAL_ERROR "Initialize dependencies with tools/bootstrap.sh")
 endif()
 # Keep patches and generated configuration out of the dependency checkout.
 set(PEER_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/libpeer")
@@ -40,13 +40,13 @@ file(REMOVE_RECURSE "${PEER_SOURCE}")
 file(MAKE_DIRECTORY "${PEER_SOURCE}")
 file(COPY "${UPSTREAM}/src" "${UPSTREAM}/include" DESTINATION "${PEER_SOURCE}")
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-camera.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-camera.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-service.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-service.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-ice.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-ice.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${PEER_SOURCE}/src/config.h" PEER_CONFIG)
 string(REPLACE "#define CONFIG_MTU (1300)" "#define CONFIG_MTU (1400)" PEER_CONFIG "${PEER_CONFIG}")
@@ -68,7 +68,7 @@ endif()
 ExternalProject_Add(camera_tls
   SOURCE_DIR "${UPSTREAM}/third_party/mbedtls"
   CMAKE_ARGS ${DEPENDENCY_ARGS} -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
-    "-DMBEDTLS_USER_CONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/build-support/mbedtls-user-config.h"
+    "-DMBEDTLS_USER_CONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls-user-config.h"
   BUILD_BYPRODUCTS "${DEPS_PREFIX}/lib/libmbedtls.a"
     "${DEPS_PREFIX}/lib/libmbedx509.a" "${DEPS_PREFIX}/lib/libtfpsacrypto.a")
 if(CMAKE_CROSSCOMPILING)
@@ -103,7 +103,7 @@ add_dependencies(camera_peer camera_tls camera_srtp)
 target_include_directories(camera_peer PUBLIC "${PEER_SOURCE}/src"
   "${PEER_SOURCE}/include" "${DEPS_PREFIX}/include")
 target_compile_definitions(camera_peer PUBLIC
-  MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/build-support/mbedtls-user-config.h")
+  MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls-user-config.h")
 target_compile_definitions(camera_peer PRIVATE CONFIG_DTLS_USE_ECDSA=1
   CONFIG_USE_USRSCTP=0 LOG_LEVEL=0 CONFIG_STUN_KEEPALIVE_INTERVAL=5000)
 # Upstream defines this unconditionally; replace only in the build copy.
@@ -117,20 +117,23 @@ target_link_libraries(camera_peer PUBLIC
 if(K2_SRTP_OPENSSL)
   target_link_libraries(camera_peer PUBLIC OpenSSL::Crypto)
 endif()
-add_executable(k2-camera-prototype src/camera.c src/camera_wait.c)
-target_compile_options(k2-camera-prototype PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(k2-camera-prototype PRIVATE camera_peer)
-if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
-  target_link_options(k2-camera-prototype PRIVATE -static)
-endif()
-if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
-  add_executable(camera-wait-test tests/camera_wait_test.c src/camera_wait.c)
-  target_include_directories(camera-wait-test PRIVATE src)
-  target_compile_options(camera-wait-test PRIVATE -Wall -Wextra -Werror)
-  add_test(NAME camera-wait COMMAND camera-wait-test)
-  add_test(NAME prototype-help COMMAND k2-camera-prototype --help)
-  add_test(NAME prototype-invalid-option COMMAND k2-camera-prototype --invalid)
-  set_tests_properties(prototype-invalid-option PROPERTIES WILL_FAIL TRUE)
+option(K2_BUILD_PROTOTYPE "Build the legacy single-viewer benchmark" OFF)
+if(K2_BUILD_PROTOTYPE)
+  add_executable(k2-camera-prototype src/prototype/camera.c src/prototype/camera_wait.c)
+  target_compile_options(k2-camera-prototype PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(k2-camera-prototype PRIVATE camera_peer)
+  if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+    target_link_options(k2-camera-prototype PRIVATE -static)
+  endif()
+  if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(camera-wait-test tests/camera_wait_test.c src/prototype/camera_wait.c)
+    target_include_directories(camera-wait-test PRIVATE src/prototype)
+    target_compile_options(camera-wait-test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME camera-wait COMMAND camera-wait-test)
+    add_test(NAME prototype-help COMMAND k2-camera-prototype --help)
+    add_test(NAME prototype-invalid-option COMMAND k2-camera-prototype --invalid)
+    set_tests_properties(prototype-invalid-option PROPERTIES WILL_FAIL TRUE)
+  endif()
 endif()
 
 add_library(camera_json STATIC "${UPSTREAM}/third_party/cJSON/cJSON.c")
@@ -138,7 +141,7 @@ target_include_directories(camera_json PUBLIC "${UPSTREAM}/third_party/cJSON")
 set(HTTP_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/civetweb")
 file(COPY third_party/civetweb/src third_party/civetweb/include DESTINATION "${HTTP_SOURCE}")
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/civetweb-http.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/civetweb-http.patch"
   WORKING_DIRECTORY "${HTTP_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 add_library(camera_http STATIC "${HTTP_SOURCE}/src/civetweb.c")
 target_include_directories(camera_http PUBLIC third_party/civetweb/include)
@@ -156,7 +159,7 @@ file(MAKE_DIRECTORY "${JUICE_SOURCE}")
 file(COPY third_party/libjuice/src third_party/libjuice/include third_party/libjuice/cmake
   third_party/libjuice/CMakeLists.txt third_party/libjuice/LICENSE DESTINATION "${JUICE_SOURCE}")
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libjuice-relay.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libjuice-relay.patch"
   WORKING_DIRECTORY "${JUICE_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 add_subdirectory("${JUICE_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/libjuice-build" EXCLUDE_FROM_ALL)
 target_compile_options(juice-static PRIVATE -ffunction-sections -fdata-sections)

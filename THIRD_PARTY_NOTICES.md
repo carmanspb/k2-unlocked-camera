@@ -13,10 +13,10 @@ Project code is MIT licensed. Dependencies retain their original copyright and l
 | [TF-PSA-Crypto](https://github.com/Mbed-TLS/TF-PSA-Crypto) | `29160dd877d29658279fd683b2ae57b320ddcf09` | [Apache-2.0 option](licenses/tf-psa-crypto.txt) of its dual license |
 | [mldsa-native](https://github.com/Mbed-TLS/mldsa-native) | `5772b4f4a0105694b1203abb582273f78fa951b7` | [Per-file terms and alternatives](licenses/mldsa-native.txt); Apache-2.0 selected where offered |
 
-Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries. No release package is produced by the initial prototype build.
+Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries.
 
 FFmpeg is an external snapshot decoder, invoked only on request. It is not bundled by this repository. Its build-specific license and notices remain applicable when it is packaged by the distribution.
 
 Host builds link the system [OpenSSL](https://github.com/openssl/openssl) crypto library through libSRTP by default. OpenSSL 3 is Apache-2.0 licensed; its package's license and notices must accompany distributions that bundle it. Target OpenSSL is optional for cross-builds.
 
-libjuice and the modifications in `build-support/libjuice-relay.patch` remain MPL-2.0 covered. Binary distributions must provide the applicable MPL notices and access to the corresponding covered source and modifications. The surrounding camera application remains MIT licensed; this does not relicense libjuice. The pinned source and build patch are included in this repository's source distribution.
+libjuice and the modifications in `cmake/patches/libjuice-relay.patch` remain MPL-2.0 covered. Binary distributions must provide the applicable MPL notices and access to the corresponding covered source and modifications. The surrounding camera application remains MIT licensed; this does not relicense libjuice. The pinned source and build patch are included in this repository's source distribution.

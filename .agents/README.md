@@ -37,7 +37,7 @@ into this component. Read the applicable shared files before acting.
 - PRs in this component: [pull-requests.md](pull-requests.md).
 - Dependency updates and outgoing improvements: [upstream.md](upstream.md).
 - Build, test and patch boundaries: [CONTRIBUTING.md](../CONTRIBUTING.md).
-- Component scope and service direction: [design](../docs/design.md).
+- Component scope and service direction: [design](../docs/development/architecture.md).
 
 Camera capture and streaming belong here. Firmware assembly/startup belongs to
 K2 Unlocked; cloud signaling and its adapter belong to the Creality bridge.
