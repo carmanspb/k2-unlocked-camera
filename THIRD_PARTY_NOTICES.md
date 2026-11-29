@@ -15,3 +15,5 @@ Project code is MIT licensed. Dependencies retain their original copyright and l
 Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries. No release package is produced by the initial prototype build.
 
 FFmpeg is an external snapshot decoder, invoked only on request. It is not bundled by this repository. Its build-specific license and notices remain applicable when it is packaged by the distribution.
+
+Host builds link the system [OpenSSL](https://github.com/openssl/openssl) crypto library through libSRTP by default. OpenSSL 3 is Apache-2.0 licensed; its package's license and notices must accompany distributions that bundle it. Target OpenSSL is optional for cross-builds.

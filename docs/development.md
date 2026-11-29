@@ -9,7 +9,7 @@
 Linux, Git, a C11 compiler, CMake 3.24 or later, Make or Ninja, patch, and Python 3 with `jinja2` and `jsonschema`. ARMv7 cross-builds also need `arm-linux-gnueabihf-gcc`. Snapshots require FFmpeg; browser integration checks also require Node 22 and Chrome. On Debian/Ubuntu:
 
 ```sh
-sudo apt-get install build-essential cmake git patch python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf ffmpeg
+sudo apt-get install build-essential cmake git patch python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf libssl-dev ffmpeg
 ```
 
 Fetch the dependency trees used by this project:
@@ -66,3 +66,9 @@ python3 tests/service_smoke.py --binary build-host/k2-camera --browser
 It uses temporary loopback ports and generated multislice H.264, checks both signaling protocols, four viewers, steady frame progression, late join, reconnect, snapshots, RTSP decoding and idle capture release. It does not use a physical camera or stop an installed service.
 
 `build-support/libpeer-service.patch` supplies bounded STUN parsing, authenticated peer-reflexive ICE, incremental per-peer DTLS handshakes, negotiated RTP payload types and access-unit packetization. Fragment headers are reconstructed directly in the encoder's fixed buffer before SRTP encryption. `build-support/civetweb-http.patch` repairs request-framing code in the pinned revision and bounds incoming WebSocket frames. Both patches apply to build-directory copies; upstream checkouts remain unchanged. cJSON parses application configuration and signaling JSON.
+
+## SRTP crypto backend
+
+Host builds use libSRTP's OpenSSL backend by default (`K2_SRTP_OPENSSL=ON`), allowing the installed OpenSSL implementation to select CPU-optimized AES/SHA routines. DTLS remains in Mbed TLS and the negotiated SRTP profiles are unchanged.
+
+ARM cross-builds retain the portable backend unless target OpenSSL headers and a target static crypto library are supplied explicitly with `-DK2_SRTP_OPENSSL=ON -DOPENSSL_INCLUDE_DIR=<TARGET_INCLUDE_DIR> -DOPENSSL_CRYPTO_LIBRARY=<TARGET_LIBCRYPTO>`. This prevents accidentally linking host crypto into an ARM executable. Compare target measurements before selecting a firmware backend; PC acceleration does not establish ARM performance.

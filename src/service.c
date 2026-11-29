@@ -25,6 +25,9 @@
 #ifndef K2_REVISION
 #define K2_REVISION "development"
 #endif
+#ifndef K2_SRTP_BACKEND
+#define K2_SRTP_BACKEND "portable"
+#endif
 #define MAX_PEERS 4
 typedef struct {
   PeerConnection* pc;
@@ -257,10 +260,11 @@ static int request(struct mg_connection* c, void* data) {
       char json[2048];
       if (!strcmp(uri, "/api/status"))
         snprintf(json, sizeof(json),
-                 "{\"implementation\":\"native\",\"revision\":\"%s\",\"viewers\":%u,\"capture_"
+                 "{\"implementation\":\"native\",\"revision\":\"%s\",\"srtp_backend\":\"%s\","
+                 "\"viewers\":%u,\"capture_"
                  "active\":%s,\"frames\":%llu,\"width\":%u,\"height\":%u,\"fps\":%u}",
-                 K2_REVISION, viewers, capture ? "true" : "false", (unsigned long long)frames,
-                 g.config.width, g.config.height, g.config.fps);
+                 K2_REVISION, K2_SRTP_BACKEND, viewers, capture ? "true" : "false",
+                 (unsigned long long)frames, g.config.width, g.config.height, g.config.fps);
       else {
         snprintf(json, sizeof(json), "{\"chamber\":{\"producers\":[%s],\"consumers\":[",
                  capture ? "{\"type\":\"native-h264\"}" : "");
