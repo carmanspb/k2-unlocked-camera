@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Isolated native service checks using generated H264; no physical camera."""
+import argparse
+import contextlib
+import json
+import pathlib
+import random
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def udp_ports():
+    for _ in range(100):
+        first = random.randrange(30000, 60000)
+        with contextlib.ExitStack() as stack:
+            try:
+                for current in range(first, first + 4):
+                    sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                    sock.bind(("127.0.0.1", current))
+                return first
+            except OSError:
+                pass
+    raise RuntimeError("No free test UDP ports")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=pathlib.Path, required=True)
+    parser.add_argument("--browser", action="store_true")
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    with tempfile.TemporaryDirectory(prefix="k2-native-smoke-") as folder:
+        root = pathlib.Path(folder)
+        fixture = root / "source.h264"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=1280x720:rate=15", "-t", "3", "-c:v", "libx264",
+            "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline",
+            "-pix_fmt", "yuv420p", "-x264-params",
+            "aud=1:repeat-headers=1:slices=4:keyint=15", "-f", "h264", str(fixture)
+        ], check=True, timeout=30)
+        http, rtsp = port(), port()
+        config = root / "camera.json"
+        config.write_text(json.dumps({
+            "listen": f"127.0.0.1:{http}", "rtsp_listen": f"127.0.0.1:{rtsp}",
+            "ice_address": "127.0.0.1", "ice_port": udp_ports(),
+            "width": 1280, "height": 720, "fps": 15
+        }))
+        base = f"http://127.0.0.1:{http}/"
+
+        def request(path, data=None, method=None):
+            return urllib.request.urlopen(urllib.request.Request(base + path, data=data, method=method), timeout=20)
+
+        def status():
+            with request("api/status") as response:
+                return json.load(response)
+
+        def wait(predicate, label):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError("Native service exited: " + log.read_text())
+                try:
+                    if predicate():
+                        return
+                except (OSError, urllib.error.URLError):
+                    pass
+                time.sleep(.1)
+            raise RuntimeError("Timed out: " + label + "\n" + log.read_text())
+
+        log = root / "service.log"
+        with log.open("w") as output:
+            proc = subprocess.Popen([str(binary), "-c", str(config), "--fixture", str(fixture)],
+                                    stdout=subprocess.DEVNULL, stderr=output)
+            try:
+                wait(lambda: status()["implementation"] == "native", "startup")
+                assert not status()["capture_active"]
+                before = status()["frames"]
+                with request("api/frame.jpeg?src=chamber") as response:
+                    image = response.read()
+                    assert response.headers["Content-Type"] == "image/jpeg"
+                    assert image[:2] == b"\xff\xd8"
+                assert status()["frames"] > before
+                wait(lambda: not status()["capture_active"], "snapshot capture release")
+                try:
+                    request("api/webrtc?src=chamber", b"invalid SDP", "POST")
+                    raise AssertionError("Invalid SDP accepted")
+                except urllib.error.HTTPError as error:
+                    assert error.code == 400
+                # Ambiguous request framing must fail before an application callback.
+                with socket.create_connection(("127.0.0.1", http), timeout=3) as sock:
+                    sock.sendall(b"POST /api/webrtc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+                    assert b" 400 " in sock.recv(1024)
+                subprocess.run([
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-rtsp_transport", "tcp", "-i", f"rtsp://127.0.0.1:{rtsp}/chamber",
+                    "-frames:v", "8", "-an", "-f", "null", "-"
+                ], check=True, timeout=20)
+                wait(lambda: not status()["viewers"] and not status()["capture_active"], "RTSP capture release")
+                if args.browser:
+                    browser = pathlib.Path(__file__).with_name("browser-smoke.mjs")
+                    for mode in ([], ["--http"]):
+                        subprocess.run(["node", str(browser), "--url", base,
+                                        "--expect-changing-frames", *mode], check=True, timeout=60)
+                        wait(lambda: not status()["viewers"] and not status()["capture_active"], "browser capture release")
+                    subprocess.run(["node", str(browser), "--url", base, "--hold-seconds", "3", "--clients", "4"], check=True, timeout=60)
+                    wait(lambda: not status()["viewers"] and not status()["capture_active"], "rate-check capture release")
+                print(json.dumps({"native": True, "idle_capture_released": True,
+                                  "fresh_snapshot": True, "rtsp_decode": True,
+                                  "invalid_sdp_rejected": True, "request_framing_checked": True}))
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise RuntimeError("Native service did not shut down cleanly")
+
+
+if __name__ == "__main__":
+    main()

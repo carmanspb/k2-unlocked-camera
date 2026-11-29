@@ -48,7 +48,7 @@ static struct {
   H264Cache cache;
   RtspServer rtsp;
   int capturing, wakeup[2];
-  uint64_t generation, errors, retry;
+  uint64_t generation, errors, retry, last_keyframe_request;
 } g;
 static _Atomic int stopped;
 static void wake_loop(void) {
@@ -90,6 +90,15 @@ static void state_changed(PeerConnectionState state, void* data) {
   fprintf(stderr, "Viewer %u: %s\n", v->id, peer_connection_state_to_string(state));
   if (state == PEER_CONNECTION_CONNECTED) v->waiting = 1;
 }
+static void request_keyframe(void* data) {
+  Viewer* v = data;
+  v->waiting = 1;
+  uint64_t now = monotonic_ms();
+  if (g.capturing && now - g.last_keyframe_request >= 500) {
+    source_keyframe(&g.source);
+    g.last_keyframe_request = now;
+  }
+}
 static Viewer* reserve_peer(const struct mg_connection* ws) {
   if (peer_count() + rtsp_viewers(&g.rtsp) >= g.config.max_viewers) return NULL;
   for (int i = 0; i < MAX_PEERS; i++)
@@ -106,7 +115,8 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
   PeerConfiguration config = {.video_codec = CODEC_H264,
                               .audio_codec = CODEC_NONE,
                               .datachannel = DATA_CHANNEL_NONE,
-                              .user_data = v};
+                              .user_data = v,
+                              .on_request_keyframe = request_keyframe};
   v->pc = peer_connection_create(&config);
   if (!v->pc) return -1;
   peer_connection_oniceconnectionstatechange(v->pc, state_changed);
