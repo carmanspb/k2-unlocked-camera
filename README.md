@@ -8,7 +8,7 @@ The goal is low CPU use with one shared H.264 capture source for browser viewers
 
 The initial implementation is a single-viewer native transport prototype using [libpeer](https://github.com/sepfy/libpeer). It captures camera-provided H.264 at 1920×1080 and 15 FPS without encoding video in software. Its current interface exchanges SDP through stdin/stdout; it is not yet a browser-facing camera service.
 
-See [building and testing](docs/development.md) and [planned service interfaces](docs/design.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
+See [developer guide](docs/development.md) and [planned service interfaces](docs/design.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and license
 

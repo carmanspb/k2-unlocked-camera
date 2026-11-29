@@ -1,4 +1,8 @@
-# Building and testing
+# Developer guide
+
+## Layout
+
+`src/` contains application code and `tests/` its regression checks. `build-support/` holds the toolchain, dependency bootstrap, TLS configuration and libpeer patch. `third_party/libpeer/` is a pinned upstream dependency; its internal folders belong to libpeer. License notices live in `licenses/`.
 
 ## Requirements
 
@@ -11,7 +15,7 @@ sudo apt-get install build-essential cmake git patch python3-jinja2 python3-json
 Fetch the dependency trees used by this project:
 
 ```sh
-tools/bootstrap.sh
+build-support/bootstrap.sh
 ```
 
 Configure and build:
@@ -19,13 +23,13 @@ Configure and build:
 ```sh
 cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3
 cmake --build build-host --parallel 2
-ctest --test-dir build-host --output-on-failure
+ctest --test-dir build-host --output-on-failure --no-tests=error
 ```
 
 Use the Python interpreter that has the required modules installed. Cross-build separately:
 
 ```sh
-cmake -S . -B build-armv7 -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_TOOLCHAIN_FILE=cmake/armv7-linux.cmake
+cmake -S . -B build-armv7 -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_TOOLCHAIN_FILE=build-support/armv7-linux.cmake
 cmake --build build-armv7 --parallel 2
 ```
 
@@ -41,6 +45,12 @@ Use a dedicated test session with exclusive camera access. Camera streaming test
 
 ## Dependency provenance
 
-libpeer is pinned at `5b849de378545c31d34759a145413846953e1366`. Its nested pins select libsrtp and Mbed TLS; `tools/bootstrap.sh` initializes only those dependency trees. The transport build excludes upstream HTTP/MQTT signaling, examples, cJSON and usrsctp. Upstream source stays unchanged.
+libpeer is pinned at `5b849de378545c31d34759a145413846953e1366`. Its nested pins select libsrtp and Mbed TLS; `build-support/bootstrap.sh` initializes only those dependency trees. The transport build excludes upstream HTTP/MQTT signaling, examples, cJSON and usrsctp. Upstream source stays unchanged.
 
-`patches/libpeer-camera.patch` applies to a build-directory copy: nonblocking ICE polling, a socket accessor for the camera event loop, and a 15 FPS H.264 RTP clock. The build copy also selects a 1400-byte packet budget, ECDSA and no usrsctp, while a user config header enables DTLS-SRTP in Mbed TLS. Keep reusable upstream changes separate from application code.
+`build-support/libpeer-camera.patch` applies to a build-directory copy: nonblocking ICE polling, a socket accessor for the camera event loop, and a 15 FPS H.264 RTP clock. The build copy also selects a 1400-byte packet budget, ECDSA and no usrsctp, while a user config header enables DTLS-SRTP in Mbed TLS. Keep reusable upstream changes separate from application code.
+
+## CI before merge
+
+The `Native camera checks` workflow runs on pushes and pull requests. `build (host)` builds the application, runs CTest, checks formatting and verifies that dependency checkouts stayed unchanged. `build (armv7)` cross-builds the static ARM binary and checks dependency cleanliness. A missing test suite fails the host job.
+
+Both jobs are required for merging into `main`, and the PR branch must include the latest target. The component CI ruleset is defined in [required-checks.json](../.github/required-checks.json); shared ownership and protection policy remains in K2 Unlocked. The verification ruleset has no bypass actors, so the existing owner bypass for branch updates does not skip CI.
