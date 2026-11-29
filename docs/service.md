@@ -25,6 +25,12 @@ Select **WebRTC (go2rtc)** in Fluidd or Mainsail. Their clients use `/api/ws?src
 
 Capture opens on demand and closes after the last viewer or snapshot request finishes. Snapshots wait for a newly captured frame and decode the required H.264 group only when requested. JPEG images are not reused between requests. Snapshot decoding runs outside the live transport loop, with two bounded concurrent workers.
 
+## Player preview
+
+The built-in player below uses a generated test pattern, not camera imagery.
+
+![Native player with generated video](player-preview.png)
+
 ## Developer API
 
 - `GET /api/streams` reports producers and consumers; `GET /api/status` includes implementation, build revision, capture dimensions, frame counter and active viewer count.
