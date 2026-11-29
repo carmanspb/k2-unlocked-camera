@@ -29,7 +29,7 @@ cmake -S . -B build-armv7 -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/b
 cmake --build build-armv7 --parallel 2
 ```
 
-The output is `k2-camera-prototype`. The ARMv7 build links statically to avoid depending on the target root filesystem’s C library version. The help check needs no camera. Cross-compilation does not execute ARM tests. To check formatting, use `clang-format --dry-run --Werror src/camera.c`.
+The output is `k2-camera-prototype`. The ARMv7 build links statically to avoid depending on the target root filesystem’s C library version. The CLI and poll-readiness regression checks need no camera. Cross-compilation does not execute ARM tests. To check formatting, use `clang-format --dry-run --Werror src/*.c src/*.h tests/*.c`.
 
 ## Prototype interface
 

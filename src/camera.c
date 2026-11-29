@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "camera_wait.h"
 #include "peer.h"
 
 extern int k2_peer_socket_fd(PeerConnection*);
@@ -162,10 +163,9 @@ int main(int argc, char** argv) {
   unsigned frames = 0;
   time_t deadline = time(NULL) + 70;
   while (!stopped && time(NULL) < deadline) {
-    struct pollfd fds[2] = {{.fd = camera, .events = POLLIN},
-                            {.fd = k2_peer_socket_fd(pc), .events = POLLIN}};
-    // Keep handshake and RTCP processing responsive without a busy polling loop.
-    if (poll(fds, 2, 50) < 0 && errno != EINTR) break;
+    // Do not poll undrained camera buffers before the transport can consume them.
+    int connected = peer_connection_get_state(pc) == PEER_CONNECTION_CONNECTED;
+    if (camera_wait(camera, k2_peer_socket_fd(pc), connected, 50) < 0 && errno != EINTR) break;
     peer_connection_loop(pc);
     if (peer_connection_get_state(pc) == PEER_CONNECTION_FAILED) break;
     if (peer_connection_get_state(pc) != PEER_CONNECTION_CONNECTED) continue;
