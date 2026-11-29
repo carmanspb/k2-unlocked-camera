@@ -217,7 +217,7 @@ async function browserCheck(base, source, changing, options = {}) {
     async function metrics(peer) {
         const reports = [...(await peer.pc.getStats()).values()];
         const inbound = reports.find(r => r.type === 'inbound-rtp' && r.kind === 'video');
-        return {frames: inbound?.framesDecoded || 0, received: inbound?.framesReceived, fps:inbound?.framesPerSecond, keys:inbound?.keyFramesDecoded, dropped:inbound?.framesDropped, packets: inbound?.packetsReceived || 0,
+        return {frames: inbound?.framesDecoded || 0, width:peer.video.videoWidth, height:peer.video.videoHeight, received: inbound?.framesReceived, fps:inbound?.framesPerSecond, keys:inbound?.keyFramesDecoded, dropped:inbound?.framesDropped, packets: inbound?.packetsReceived || 0,
             lost: inbound?.packetsLost || 0, bytes: inbound?.bytesReceived || 0,
             cipher: reports.find(r => r.type === 'transport')?.srtpCipher || ''};
     }
@@ -231,7 +231,7 @@ async function browserCheck(base, source, changing, options = {}) {
             }
             const final = await Promise.all(peers.map(metrics));
             const progress = final.map((m, i) => ({
-                decoded_frames: m.frames - initial[i].frames, received:m.received-initial[i].received, fps:m.fps, keys:m.keys-initial[i].keys, dropped:m.dropped-initial[i].dropped,
+                decoded_frames: m.frames - initial[i].frames, width:m.width, height:m.height, received:m.received-initial[i].received, fps:m.fps, keys:m.keys-initial[i].keys, dropped:m.dropped-initial[i].dropped,
                 packets: m.packets - initial[i].packets,
                 lost: m.lost - initial[i].lost,
                 bytes: m.bytes - initial[i].bytes,

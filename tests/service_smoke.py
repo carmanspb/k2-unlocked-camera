@@ -85,6 +85,13 @@ def main():
             try:
                 wait(lambda: status()["implementation"] == "native", "startup")
                 assert not status()["capture_active"]
+                # An idle signaling connection must expire without retaining a worker.
+                with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:
+                    idle.sendall(b"GET /api/ws?src=chamber HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+                    assert b" 101 " in idle.recv(4096)
+                    while idle.recv(4096):
+                        pass
+                assert not status()["viewers"] and not status()["capture_active"]
                 before = status()["frames"]
                 with request("api/frame.jpeg?src=chamber") as response:
                     image = response.read()

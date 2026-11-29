@@ -65,7 +65,7 @@ python3 tests/service_smoke.py --binary build-host/k2-camera --browser
 
 It uses temporary loopback ports and generated multislice H.264, checks both signaling protocols, four viewers, steady frame progression, late join, reconnect, snapshots, RTSP decoding and idle capture release. It does not use a physical camera or stop an installed service.
 
-`build-support/libpeer-service.patch` supplies bounded STUN parsing, authenticated peer-reflexive ICE, incremental per-peer DTLS handshakes, negotiated RTP payload types and access-unit packetization. Fragment headers are reconstructed directly in the encoder's fixed buffer before SRTP encryption. `build-support/civetweb-http.patch` repairs request-framing code in the pinned revision and bounds incoming WebSocket frames. Both patches apply to build-directory copies; upstream checkouts remain unchanged. cJSON parses application configuration and signaling JSON.
+`build-support/libpeer-service.patch` supplies bounded STUN parsing, authenticated peer-reflexive ICE, incremental per-peer DTLS handshakes, negotiated RTP payload types and access-unit packetization. Fragment headers are reconstructed directly in the encoder's fixed buffer before SRTP encryption. `build-support/civetweb-http.patch` repairs request-framing code in the pinned revision bounds incoming WebSocket frames and provides a nonblocking socket-shutdown adapter for expired sessions. Both patches apply to build-directory copies; upstream checkouts remain unchanged. cJSON parses application configuration and signaling JSON.
 
 ## SRTP crypto backend
 

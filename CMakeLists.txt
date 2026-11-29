@@ -23,6 +23,10 @@ endif()
 find_program(PATCH_EXECUTABLE patch REQUIRED)
 include(ExternalProject)
 include(CTest)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-camera.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-service.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/civetweb-http.patch")
 
 set(UPSTREAM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libpeer")
 if(NOT EXISTS "${UPSTREAM}/third_party/mbedtls/tf-psa-crypto/CMakeLists.txt")

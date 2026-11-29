@@ -28,6 +28,7 @@
 #ifndef K2_SRTP_BACKEND
 #define K2_SRTP_BACKEND "portable"
 #endif
+extern void k2_http_shutdown(const struct mg_connection*);
 #define MAX_PEERS 4
 typedef struct {
   PeerConnection* pc;
@@ -188,7 +189,8 @@ static const char player[] =
     "pc.ontrack=e=>{video.srcObject=new MediaStream([e.track]);video.play().catch(()=>{});};"
     "pc.onicecandidate=e=>{if(e.candidate&&ws.readyState===1)ws.send(JSON.stringify({type:'webrtc/"
     "candidate',value:e.candidate.candidate}));};"
-    "pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected')status.textContent='';};"
+    "pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected')status.textContent='';"
+    "else if(pc.connectionState==='failed'||pc.connectionState==='disconnected')ws?.close();};"
     "ws=new "
     "WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/"
     "ws'+location.search);"
@@ -328,18 +330,29 @@ static int request(struct mg_connection* c, void* data) {
 static int websocket_connect(const struct mg_connection* c, void* data) {
   (void)data;
   if (!source_query(c)) return 1;
+  pthread_mutex_lock(&g.mutex);
+  int full = peer_count() + rtsp_viewers(&g.rtsp) >= g.config.max_viewers;
+  pthread_mutex_unlock(&g.mutex);
+  return full;
+}
+static void websocket_ready(struct mg_connection* c, void* data) {
+  (void)data;
   WsSession* s = calloc(1, sizeof(*s));
-  if (!s) return 1;
+  if (!s) {
+    k2_http_shutdown(c);
+    return;
+  }
   pthread_mutex_lock(&g.mutex);
   Viewer* v = reserve_peer(c);
   if (v) s->id = v->id;
   pthread_mutex_unlock(&g.mutex);
   if (!s->id) {
     free(s);
-    return 1;
+    k2_http_shutdown(c);
+    return;
   }
   mg_set_user_connection_data(c, s);
-  return 0;
+  wake_loop();
 }
 static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t n, void* data) {
   (void)data;
@@ -476,7 +489,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   mg_set_request_handler(http, "/", request, NULL);
-  mg_set_websocket_handler(http, "/api/ws", websocket_connect, NULL, websocket_data,
+  mg_set_websocket_handler(http, "/api/ws", websocket_connect, websocket_ready, websocket_data,
                            websocket_close, NULL);
   uint8_t* frame = malloc(K2_FRAME_MAX);
   if (!frame) stopped = 1;
@@ -493,6 +506,7 @@ int main(int argc, char** argv) {
         PeerConnectionState state = v->pc ? peer_connection_get_state(v->pc) : PEER_CONNECTION_NEW;
         if (state == PEER_CONNECTION_CLOSED || state == PEER_CONNECTION_FAILED ||
             ((!v->pc || state != PEER_CONNECTION_CONNECTED) && now - v->created > 20000)) {
+          if (v->ws) k2_http_shutdown(v->ws);
           release_peer(v);
           continue;
         }
@@ -559,7 +573,10 @@ int main(int argc, char** argv) {
   stopped = 1;
   pthread_mutex_lock(&g.mutex);
   pthread_cond_broadcast(&g.frame);
-  for (int i = 0; i < MAX_PEERS; i++) release_peer(&g.peers[i]);
+  for (int i = 0; i < MAX_PEERS; i++) {
+    if (g.peers[i].ws) k2_http_shutdown(g.peers[i].ws);
+    release_peer(&g.peers[i]);
+  }
   source_close(&g.source);
   rtsp_stop(&g.rtsp);
   pthread_mutex_unlock(&g.mutex);
