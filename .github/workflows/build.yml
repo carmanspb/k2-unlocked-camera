@@ -5,7 +5,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         target: [host, armv7]
     steps:
@@ -13,11 +15,11 @@ jobs:
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build gcc-arm-linux-gnueabihf clang-format python3-jinja2 python3-jsonschema
       - name: Fetch pinned dependencies
-        run: tools/bootstrap.sh
+        run: build-support/bootstrap.sh
       - name: Configure
         run: |
           if [ '${{ matrix.target }}' = armv7 ]; then
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_TOOLCHAIN_FILE=cmake/armv7-linux.cmake
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_TOOLCHAIN_FILE=build-support/armv7-linux.cmake
           else
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3
           fi
@@ -26,7 +28,7 @@ jobs:
       - name: Host checks
         if: matrix.target == 'host'
         run: |
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure --no-tests=error
           clang-format --dry-run --Werror src/*.c src/*.h tests/*.c
       - name: Check dependency checkout is unchanged
         run: git submodule foreach --recursive 'test -z "$(git status --porcelain)"'

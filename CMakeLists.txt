@@ -26,7 +26,7 @@ include(CTest)
 
 set(UPSTREAM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libpeer")
 if(NOT EXISTS "${UPSTREAM}/third_party/mbedtls/tf-psa-crypto/CMakeLists.txt")
-  message(FATAL_ERROR "Initialize dependencies with tools/bootstrap.sh")
+  message(FATAL_ERROR "Initialize dependencies with build-support/bootstrap.sh")
 endif()
 # Keep patches and generated configuration out of the dependency checkout.
 set(PEER_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/libpeer")
@@ -34,7 +34,7 @@ file(REMOVE_RECURSE "${PEER_SOURCE}")
 file(MAKE_DIRECTORY "${PEER_SOURCE}")
 file(COPY "${UPSTREAM}/src" "${UPSTREAM}/include" DESTINATION "${PEER_SOURCE}")
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
-  "${CMAKE_CURRENT_SOURCE_DIR}/patches/libpeer-camera.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/build-support/libpeer-camera.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${PEER_SOURCE}/src/config.h" PEER_CONFIG)
 string(REPLACE "#define CONFIG_MTU (1300)" "#define CONFIG_MTU (1400)" PEER_CONFIG "${PEER_CONFIG}")
@@ -53,7 +53,7 @@ endif()
 ExternalProject_Add(camera_tls
   SOURCE_DIR "${UPSTREAM}/third_party/mbedtls"
   CMAKE_ARGS ${DEPENDENCY_ARGS} -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
-    "-DMBEDTLS_USER_CONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls-user-config.h"
+    "-DMBEDTLS_USER_CONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/build-support/mbedtls-user-config.h"
   BUILD_BYPRODUCTS "${DEPS_PREFIX}/lib/libmbedtls.a"
     "${DEPS_PREFIX}/lib/libmbedx509.a" "${DEPS_PREFIX}/lib/libtfpsacrypto.a")
 ExternalProject_Add(camera_srtp
@@ -72,7 +72,7 @@ add_dependencies(camera_peer camera_tls camera_srtp)
 target_include_directories(camera_peer PUBLIC "${PEER_SOURCE}/src"
   "${PEER_SOURCE}/include" "${DEPS_PREFIX}/include")
 target_compile_definitions(camera_peer PUBLIC
-  MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/cmake/mbedtls-user-config.h")
+  MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/build-support/mbedtls-user-config.h")
 target_compile_definitions(camera_peer PRIVATE CONFIG_DTLS_USE_ECDSA=1
   CONFIG_USE_USRSCTP=0 LOG_LEVEL=0)
 # Upstream defines this unconditionally; replace only in the build copy.
