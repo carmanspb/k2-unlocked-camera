@@ -3,3 +3,5 @@
 !/build-support/
 __pycache__/
 *.pyc
+
+/camera.local.json

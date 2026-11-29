@@ -19,9 +19,11 @@ The native LAN result covers three runs; the stock LAN reference covers one. See
 
 ## Development
 
-The initial implementation is a single-viewer native transport prototype using [libpeer](https://github.com/sepfy/libpeer). It captures camera-provided H.264 at 1920×1080 and 15 FPS without encoding video in software. Its current interface exchanges SDP through stdin/stdout; it is not yet a browser-facing camera service.
+The native service uses [libpeer](https://github.com/sepfy/libpeer) for WebRTC and shares one camera-provided H.264 source across up to four viewers. Capture defaults to 1920×1080 at 15 FPS, with configurable device, resolution and frame rate. Video is forwarded without software encoding; FFmpeg runs only for requested JPEG snapshots.
 
-See [developer guide](docs/development.md) and [planned service interfaces](docs/design.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
+See [configuration and camera URLs](docs/service.md) for Fluidd, Mainsail and bridge consumers. The original single-viewer benchmark harness remains available as `k2-camera-prototype`.
+
+See [developer guide](docs/development.md) and [service boundaries](docs/design.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and license
 
