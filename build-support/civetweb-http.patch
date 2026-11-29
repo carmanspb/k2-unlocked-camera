@@ -33,3 +33,14 @@
  			mg_snprintf(conn,
  			            NULL, /* No truncation check for ebuf */
  			            ebuf,
+@@ -23273,3 +23273,10 @@
+ 
+ 
+ /* End of civetweb.c */
++
++/* Application adapter: caller holds its session-lifetime mutex.  Shutdown
++ * wakes the owning HTTP worker; only that worker frees the connection. */
++void k2_http_shutdown(const struct mg_connection *conn) {
++  int result = shutdown(conn->client.sock, SHUT_RDWR);
++  (void)result;
++}
