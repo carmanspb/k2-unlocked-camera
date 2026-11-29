@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build gcc-arm-linux-gnueabihf clang-format ffmpeg python3-jinja2 python3-jsonschema
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
       - name: Fetch pinned dependencies
         run: build-support/bootstrap.sh
       - name: Configure

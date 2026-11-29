@@ -59,9 +59,25 @@ ExternalProject_Add(camera_tls
     "-DMBEDTLS_USER_CONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/build-support/mbedtls-user-config.h"
   BUILD_BYPRODUCTS "${DEPS_PREFIX}/lib/libmbedtls.a"
     "${DEPS_PREFIX}/lib/libmbedx509.a" "${DEPS_PREFIX}/lib/libtfpsacrypto.a")
+if(CMAKE_CROSSCOMPILING)
+  set(K2_SRTP_OPENSSL_DEFAULT OFF)
+else()
+  set(K2_SRTP_OPENSSL_DEFAULT ON)
+endif()
+option(K2_SRTP_OPENSSL "Use OpenSSL's optimized SRTP crypto backend" ${K2_SRTP_OPENSSL_DEFAULT})
+set(SRTP_CRYPTO_ARGS "-DENABLE_OPENSSL=${K2_SRTP_OPENSSL}")
+if(K2_SRTP_OPENSSL)
+  if(CMAKE_CROSSCOMPILING AND (NOT OPENSSL_CRYPTO_LIBRARY OR NOT OPENSSL_INCLUDE_DIR))
+    message(FATAL_ERROR "Cross OpenSSL requires explicit target OPENSSL_CRYPTO_LIBRARY and OPENSSL_INCLUDE_DIR")
+  endif()
+  find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+  list(APPEND SRTP_CRYPTO_ARGS "-DOPENSSL_CRYPTO_LIBRARY=${OPENSSL_CRYPTO_LIBRARY}"
+    "-DOPENSSL_INCLUDE_DIR=${OPENSSL_INCLUDE_DIR}")
+endif()
 ExternalProject_Add(camera_srtp
   SOURCE_DIR "${UPSTREAM}/third_party/libsrtp"
-  CMAKE_ARGS ${DEPENDENCY_ARGS} -DTEST_APPS=OFF -DENABLE_OPENSSL=OFF
+  BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/srtp-${K2_SRTP_OPENSSL}"
+  CMAKE_ARGS ${DEPENDENCY_ARGS} -DTEST_APPS=OFF ${SRTP_CRYPTO_ARGS}
   BUILD_BYPRODUCTS "${DEPS_PREFIX}/lib/libsrtp2.a")
 
 set(PEER_FILES address agent base64 dtls_srtp ice mdns peer peer_connection
@@ -86,6 +102,9 @@ file(WRITE "${PEER_SOURCE}/src/config.h" "${PEER_CONFIG}")
 target_link_libraries(camera_peer PUBLIC
   "${DEPS_PREFIX}/lib/libsrtp2.a" "${DEPS_PREFIX}/lib/libmbedtls.a"
   "${DEPS_PREFIX}/lib/libmbedx509.a" "${DEPS_PREFIX}/lib/libtfpsacrypto.a" m pthread)
+if(K2_SRTP_OPENSSL)
+  target_link_libraries(camera_peer PUBLIC OpenSSL::Crypto)
+endif()
 add_executable(k2-camera-prototype src/camera.c src/camera_wait.c)
 target_compile_options(k2-camera-prototype PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(k2-camera-prototype PRIVATE camera_peer)
@@ -123,6 +142,11 @@ execute_process(COMMAND git describe --always --dirty
 add_executable(k2-camera src/service.c)
 target_compile_options(k2-camera PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(k2-camera PRIVATE K2_REVISION="${K2_REVISION}")
+if(K2_SRTP_OPENSSL)
+  target_compile_definitions(k2-camera PRIVATE K2_SRTP_BACKEND="openssl")
+else()
+  target_compile_definitions(k2-camera PRIVATE K2_SRTP_BACKEND="portable")
+endif()
 target_link_libraries(k2-camera PRIVATE camera_service_core camera_http)
 if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
   target_link_options(k2-camera PRIVATE -static)
