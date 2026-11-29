@@ -27,6 +27,6 @@ jobs:
         if: matrix.target == 'host'
         run: |
           ctest --test-dir build --output-on-failure
-          clang-format --dry-run --Werror src/camera.c
+          clang-format --dry-run --Werror src/*.c src/*.h tests/*.c
       - name: Check dependency checkout is unchanged
         run: git submodule foreach --recursive 'test -z "$(git status --porcelain)"'
