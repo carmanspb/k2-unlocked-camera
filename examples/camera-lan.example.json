@@ -1,0 +1,12 @@
+{
+  "listen": "192.0.2.10:1984",
+  "rtsp_listen": "",
+  "ice_address": "192.0.2.10",
+  "ice_port": 8555,
+  "device": "/dev/video2",
+  "width": 1920,
+  "height": 1080,
+  "fps": 15,
+  "max_viewers": 4,
+  "ffmpeg": "ffmpeg"
+}

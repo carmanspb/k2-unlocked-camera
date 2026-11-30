@@ -1,5 +1,35 @@
+# Generated builds, staged release files and local CMake settings.
 /build/
 /build-*/
-!/build-support/
+/dist/
+/artifacts/
+/CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/Makefile
+/compile_commands.json
+/k2-camera
+/k2-camera-prototype
+*.o
+*.a
+*.so
+*.so.*
+
+# Private runtime configuration, logs and captures.
+/local/
+*.local.json
+.env
+.env.local
+*.log
+*.pcap
+*.pcapng
+
+# Test, coverage and interpreter output.
 __pycache__/
-*.pyc
+*.py[cod]
+/coverage/
+*.gcda
+*.gcno
+*.profraw
+*.profdata
