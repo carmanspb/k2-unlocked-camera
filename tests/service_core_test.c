@@ -14,8 +14,8 @@
 #include "rtsp_server.h"
 #include "service_config.h"
 #include "signaling.h"
-#include "stun.h"
 #include "socket.h"
+#include "stun.h"
 #define CHECK(x)                                             \
   do {                                                       \
     if (!(x)) {                                              \
@@ -118,6 +118,11 @@ static int test_config(void) {
 }
 static int test_candidates(void) {
   CHECK(!signaling_candidate(""));
+#ifdef K2_ICE_NICE
+  CHECK(!signaling_candidate("candidate:1 1 tcp 123 127.0.0.1 5000 typ host tcptype passive"));
+  CHECK(signaling_candidate("candidate:1 1 tcp 123 127.0.0.1 5000 typ host") < 0);
+  CHECK(signaling_candidate("candidate:1 1 tcp 123 127.0.0.1 5000 typ host tcptype invalid") < 0);
+#endif
   CHECK(!signaling_candidate("candidate:1 1 udp 123 127.0.0.1 5000 typ host"));
   CHECK(!signaling_candidate("candidate:abc 1 UDP 123 viewer.local 5000 typ host generation 0"));
   CHECK(
@@ -143,7 +148,17 @@ static int test_ice_config(void) {
     CHECK(!k2_ice_config(&config, value));
     cJSON_Delete(value);
   }
+#ifdef K2_ICE_NICE
+  CHECK(config.turn_count == 2 && config.turn[1].transport == 1);
+  cJSON* tls = cJSON_Parse(
+      "{\"iceServers\":[{\"urls\":\"turns:127.0.0.1\",\"username\":\"fixture\",\"credential\":"
+      "\"fixture\"}]}");
+  CHECK(tls && !k2_ice_config(&config, tls));
+  CHECK(config.turn[0].transport == 2 && config.turn[0].port == 5349);
+  cJSON_Delete(tls);
+#else
   CHECK(config.turn_count == 1 && config.turn[0].port == 3478);
+#endif
   const char* invalid[] = {"{}",
                            "{\"iceServers\":{}}",
                            "{\"iceServers\":[],\"jwtToken\":\"fixture\"}",
@@ -151,8 +166,11 @@ static int test_ice_config(void) {
                            "{\"iceServers\":[{\"urls\":\"stun:127.0.0.1:65536\"}]}",
                            "{\"iceServers\":[{\"urls\":\"stun:127.0.0.1:4294967297\"}]}",
                            "{\"iceServers\":[{\"urls\":\"stun:user@host\"}]}",
+#ifndef K2_ICE_NICE
                            "{\"iceServers\":[{\"urls\":\"turns:127.0.0.1\",\"username\":"
-                           "\"fixture\",\"credential\":\"fixture\"}]}"};
+                           "\"fixture\",\"credential\":\"fixture\"}]}"
+#endif
+  };
   for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
     cJSON* value = cJSON_Parse(invalid[i]);
     CHECK(value);

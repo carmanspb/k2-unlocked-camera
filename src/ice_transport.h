@@ -6,7 +6,7 @@
 #include "cJSON.h"
 typedef struct {
   char host[256], username[513], password[513];
-  unsigned port;
+  unsigned port, transport;  // 0: UDP, 1: TCP, 2: TLS to the TURN server.
 } K2TurnServer;
 typedef struct {
   int relay_only;
@@ -28,4 +28,5 @@ int k2_ice_candidate(K2Ice*, const char*);
 int k2_ice_local_candidate(K2Ice*, char*, unsigned);
 const char* k2_ice_error(K2Ice*);
 cJSON* k2_ice_status(K2Ice*);
+int k2_ice_answer(K2Ice*, char*, unsigned);
 #endif

@@ -56,12 +56,32 @@ int signaling_candidate(const char* candidate) {
     fields[i] = strtok_r(i ? NULL : copy + 10, " ", &save);
     if (!fields[i]) return -1;
   }
-  if (strlen(fields[0]) > 32 || strcmp(fields[1], "1") || strcasecmp(fields[2], "udp") ||
+  if (strlen(fields[0]) > 32 || strcmp(fields[1], "1") ||
+#ifdef K2_ICE_NICE
+      (strcasecmp(fields[2], "udp") && strcasecmp(fields[2], "tcp")) ||
+#else
+      strcasecmp(fields[2], "udp") ||
+#endif
       !decimal(fields[3], UINT32_MAX) || strlen(fields[4]) > 255 || !decimal(fields[5], 65535) ||
       strcmp(fields[6], "typ") ||
       (strcmp(fields[7], "host") && strcmp(fields[7], "srflx") && strcmp(fields[7], "prflx") &&
        strcmp(fields[7], "relay")))
     return -1;
+#ifdef K2_ICE_NICE
+  if (!strcasecmp(fields[2], "tcp")) {
+    int found = 0;
+    for (char* key = strtok_r(NULL, " ", &save); key; key = strtok_r(NULL, " ", &save)) {
+      char* value = strtok_r(NULL, " ", &save);
+      if (!value) return -1;
+      if (!strcmp(key, "tcptype")) {
+        if (found || (strcmp(value, "active") && strcmp(value, "passive") && strcmp(value, "so")))
+          return -1;
+        found = 1;
+      }
+    }
+    if (!found) return -1;
+  }
+#endif
   return 0;
 }
 int signaling_answer(PeerConnection* pc, const char* offer, size_t n, const char* ip, unsigned port,

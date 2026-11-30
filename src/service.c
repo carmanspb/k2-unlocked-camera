@@ -151,7 +151,11 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
       }
     }
   }
+#ifdef K2_ICE_NICE
+  if (1) {
+#else
   if (v->configured) {
+#endif
     v->ice = k2_ice_create();
     if (!v->ice) return -1;
     k2_peer_external_transport(v->pc, v->ice, k2_ice_fd(v->ice), k2_ice_send, k2_ice_recv,
@@ -159,10 +163,12 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
     if (k2_ice_start(v->ice, &v->ice_config, g.config.ice_address, g.config.ice_port + slot, answer,
                      offer))
       return -1;
+    if (k2_ice_answer(v->ice, answer, cap)) return -1;
     for (unsigned i = 0; i < v->early_count; i++)
       if (k2_ice_candidate(v->ice, v->early_candidates[i])) return -1;
     explicit_bzero(v->early_candidates, sizeof(v->early_candidates));
     v->early_count = 0;
+#ifndef K2_ICE_NICE
     if (v->ice_config.relay_only) {
       char* candidate = strstr(answer, "a=candidate:");
       if (candidate) {
@@ -170,6 +176,7 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
         if (end) memmove(candidate, end + 2, strlen(end + 2) + 1);
       }
     }
+#endif
     explicit_bzero(&v->ice_config, sizeof(v->ice_config));
   }
   fprintf(stderr, "Viewer %u: offer accepted (%s ICE)\n", v->id, v->ice ? "full" : "passive");
@@ -304,7 +311,12 @@ static int request(struct mg_connection* c, void* data) {
           "\"offerer\":false,\"answerer\":true,\"codec\":\"H264\","
           "\"packetization_mode\":1,\"ice\":\"passive-or-full-ipv4\","
           "\"local_candidates\":\"host-srflx-relay\",\"local_turn\":true,\"ice_config_version\":1,"
-          "\"turn_udp\":true,\"turn_tcp\":false,"
+          "\"turn_udp\":true,"
+#ifdef K2_ICE_NICE
+          "\"turn_tcp\":true,\"ice_tcp\":true,\"ice_backend\":\"libnice\","
+#else
+          "\"turn_tcp\":false,\"ice_tcp\":false,\"ice_backend\":\"libjuice\","
+#endif
           "\"session_lifetime\":\"websocket\"}";
       return response(c, 200, "application/json", json, strlen(json), NULL);
     }

@@ -24,6 +24,7 @@ const expectICEFailure = args.includes('--expect-ice-failure');
 if(expectICEFailure && !relayOnly) throw new Error('Expected ICE failure requires relay fixture mode');
 if(relayOnly && base.hostname !== '127.0.0.1') throw new Error('Relay fixture mode requires loopback');
 const bridgeMode = args.includes('--bridge');
+const tcpOnly = args.includes('--tcp-only');
 const clients = Number(option('--clients', '4'));
 const iceConfigPath = option('--ice-config', null);
 const iceConfig = iceConfigPath ? JSON.parse(await readFile(iceConfigPath, 'utf8')) : args.includes('--ice') ? {iceServers: []} : null;
@@ -93,7 +94,7 @@ try {
         if (ready.result.value === 'complete') break;
         await wait(100);
     }
-    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode, bridgeMode, iceConfig, relayOnly, expectICEFailure})})`;
+    const expression = `(${browserCheck.toString()})(${JSON.stringify(base.href)},${JSON.stringify(source)},${changing},${JSON.stringify({holdSeconds, clients, httpMode, bridgeMode, iceConfig, relayOnly, expectICEFailure, tcpOnly})})`;
     const result = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'Browser test failed');
     console.log(JSON.stringify(result.result.value));
@@ -157,13 +158,14 @@ async function browserCheck(base, source, changing, options = {}) {
                 } else if (message.type === 'webrtc/session') {
                     peer.session = message.value;
                 } else if (message.type === 'webrtc/answer') {
-                    const sdp = options.relayOnly ? message.value.split('\r\n').filter(line=>!line.startsWith('a=candidate:')).join('\r\n') : message.value;
+                    const sdp = message.value.split('\r\n').filter(line=>!line.startsWith('a=candidate:') || (!options.relayOnly && (!options.tcpOnly || / 1 tcp /i.test(line)))).join('\r\n');
                     await pc.setRemoteDescription({type: 'answer', sdp});
                     for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
                 } else if (message.type === 'webrtc/candidate') {
                     peer.candidateTypes.push(message.value.match(/ typ (host|srflx|prflx|relay)/)?.[1] || 'end');
                     const candidate = message.value ? {candidate: message.value, sdpMid:message.sdpMid ?? null, sdpMLineIndex:message.sdpMLineIndex ?? 0} : null;
                     if (options.relayOnly && candidate && !candidate.candidate.includes(' typ relay')) return;
+                    if (options.tcpOnly && candidate && !/ 1 tcp /i.test(candidate.candidate)) return;
                     if (pc.remoteDescription) await pc.addIceCandidate(candidate);
                     else candidates.push(candidate);
                 }
@@ -183,6 +185,7 @@ async function browserCheck(base, source, changing, options = {}) {
             if (!e.candidate && options.iceConfig && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'webrtc/candidate',value:''}));
             if (e.candidate && ws?.readyState === WebSocket.OPEN) {
                 let value=e.candidate.candidate;
+                if(options.tcpOnly && !/ 1 tcp /i.test(value)) return;
                 // The loopback TURN fixture sees Chrome's UDP source as loopback,
                 // although Chrome advertises the machine's LAN interface address.
                 if(options.relayOnly) {const fields=value.split(' ');fields[4]='127.0.0.1';value=fields.join(' ');}
@@ -218,6 +221,7 @@ async function browserCheck(base, source, changing, options = {}) {
             ws.send(JSON.stringify({type: 'webrtc/session', value: ''}));
             await until(() => peer.session?.state?.toLowerCase().includes('connected'), 'session connected state');
             if (options.relayOnly && peer.session.ice?.local_candidate_type !== 'relay') throw new Error('Camera did not select local TURN relay');
+            if (options.tcpOnly && peer.session.ice?.transport !== 'tcp') throw new Error('Camera did not select TCP ICE');
         }
         return peer;
     }
