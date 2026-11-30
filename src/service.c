@@ -1,0 +1,795 @@
+// SPDX-License-Identifier: MIT
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "cJSON.h"
+#include "civetweb.h"
+#include "h264_cache.h"
+#include "ice_transport.h"
+#include "rtsp_server.h"
+#include "service_config.h"
+#include "signaling.h"
+#include "snapshot.h"
+#include "source.h"
+#ifndef K2_REVISION
+#define K2_REVISION "development"
+#endif
+#ifndef K2_SRTP_BACKEND
+#define K2_SRTP_BACKEND "portable"
+#endif
+extern void k2_http_shutdown(const struct mg_connection*);
+#define MAX_PEERS 4
+typedef struct {
+  PeerConnection* pc;
+  K2Ice* ice;
+  K2IceConfig ice_config;
+  int configured, answer_sent, ice_connected;
+  char video_mid[32];
+  unsigned video_mline, early_count;
+  char early_candidates[16][1025];
+  unsigned id;
+  int waiting;
+  uint64_t created;
+  const struct mg_connection* ws;
+} Viewer;
+typedef struct {
+  unsigned id;
+  size_t size;
+  unsigned candidates;
+  char data[65537];
+} WsSession;
+static struct {
+  ServiceConfig config;
+  pthread_mutex_t mutex;
+  pthread_cond_t frame;
+  Viewer peers[MAX_PEERS];
+  unsigned next_id, snapshot_jobs;
+  CameraSource source;
+  H264Cache cache;
+  RtspServer rtsp;
+  int capturing, wakeup[2];
+  uint64_t generation, errors, retry, last_keyframe_request;
+} g;
+static _Atomic int stopped;
+static void wake_loop(void) {
+  char byte = 1;
+  int saved = errno;
+  ssize_t sent = write(g.wakeup[1], &byte, 1);
+  (void)sent;
+  errno = saved;
+}
+static void signal_stop(int sig) {
+  (void)sig;
+  stopped = 1;
+  wake_loop();
+}
+static unsigned peer_count(void) {
+  unsigned n = 0;
+  for (int i = 0; i < MAX_PEERS; i++)
+    if (g.peers[i].id) n++;
+  return n;
+}
+static unsigned connected_count(void) {
+  unsigned n = 0;
+  for (int i = 0; i < MAX_PEERS; i++)
+    if (g.peers[i].pc && peer_connection_get_state(g.peers[i].pc) == PEER_CONNECTION_CONNECTED) n++;
+  return n;
+}
+static Viewer* find_peer(unsigned id) {
+  for (int i = 0; i < MAX_PEERS; i++)
+    if (id && g.peers[i].id == id) return &g.peers[i];
+  return NULL;
+}
+static void release_peer(Viewer* v) {
+  if (v->pc) peer_connection_destroy(v->pc);
+  k2_ice_destroy(v->ice);
+  memset(v, 0, sizeof(*v));
+  wake_loop();
+}
+static void state_changed(PeerConnectionState state, void* data) {
+  Viewer* v = data;
+  fprintf(stderr, "Viewer %u: %s\n", v->id, peer_connection_state_to_string(state));
+  if (state == PEER_CONNECTION_CONNECTED) v->waiting = 1;
+}
+static void request_keyframe(void* data) {
+  Viewer* v = data;
+  v->waiting = 1;
+  uint64_t now = monotonic_ms();
+  if (g.capturing && now - g.last_keyframe_request >= 500) {
+    source_keyframe(&g.source);
+    g.last_keyframe_request = now;
+  }
+}
+static Viewer* reserve_peer(const struct mg_connection* ws) {
+  if (peer_count() + rtsp_viewers(&g.rtsp) >= g.config.max_viewers) return NULL;
+  for (int i = 0; i < MAX_PEERS; i++)
+    if (!g.peers[i].id) {
+      Viewer* v = &g.peers[i];
+      *v = (Viewer){.id = ++g.next_id, .created = monotonic_ms(), .ws = ws};
+      if (!v->id) v->id = ++g.next_id;
+      return v;
+    }
+  return NULL;
+}
+static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, size_t cap) {
+  if (v->pc) return -1;
+  PeerConfiguration config = {.video_codec = CODEC_H264,
+                              .audio_codec = CODEC_NONE,
+                              .datachannel = DATA_CHANNEL_NONE,
+                              .user_data = v,
+                              .on_request_keyframe = request_keyframe};
+  v->pc = peer_connection_create(&config);
+  if (!v->pc) return -1;
+  peer_connection_oniceconnectionstatechange(v->pc, state_changed);
+  unsigned slot = (unsigned)(v - g.peers);
+  if (signaling_answer(v->pc, offer, size, g.config.ice_address, g.config.ice_port + slot,
+                       g.config.fps, answer, cap))
+    return -1;
+  const char* video = strstr(answer, "m=video 9 ");
+  if (video) {
+    for (const char* line = answer; line < video; line++)
+      if ((line == answer || line[-1] == '\n') && !strncmp(line, "m=", 2)) v->video_mline++;
+    const char* mid = strstr(video, "a=mid:");
+    if (mid) {
+      mid += 6;
+      size_t n = strcspn(mid, "\r\n");
+      if (n < sizeof(v->video_mid)) {
+        memcpy(v->video_mid, mid, n);
+        v->video_mid[n] = 0;
+      }
+    }
+  }
+  if (v->configured) {
+    v->ice = k2_ice_create();
+    if (!v->ice) return -1;
+    k2_peer_external_transport(v->pc, v->ice, k2_ice_fd(v->ice), k2_ice_send, k2_ice_recv,
+                               k2_ice_ready);
+    if (k2_ice_start(v->ice, &v->ice_config, g.config.ice_address, g.config.ice_port + slot, answer,
+                     offer))
+      return -1;
+    for (unsigned i = 0; i < v->early_count; i++)
+      if (k2_ice_candidate(v->ice, v->early_candidates[i])) return -1;
+    explicit_bzero(v->early_candidates, sizeof(v->early_candidates));
+    v->early_count = 0;
+    if (v->ice_config.relay_only) {
+      char* candidate = strstr(answer, "a=candidate:");
+      if (candidate) {
+        char* end = strstr(candidate, "\r\n");
+        if (end) memmove(candidate, end + 2, strlen(end + 2) + 1);
+      }
+    }
+    explicit_bzero(&v->ice_config, sizeof(v->ice_config));
+  }
+  fprintf(stderr, "Viewer %u: offer accepted (%s ICE)\n", v->id, v->ice ? "full" : "passive");
+  wake_loop();
+  return 0;
+}
+static int response(struct mg_connection* c, int status, const char* type, const void* data,
+                    size_t size, const char* extra) {
+  const char* reason = status == 200   ? "OK"
+                       : status == 201 ? "Created"
+                       : status == 204 ? "No Content"
+                       : status == 400 ? "Bad Request"
+                       : status == 404 ? "Not Found"
+                       : status == 405 ? "Method Not Allowed"
+                       : status == 413 ? "Content Too Large"
+                       : status == 503 ? "Service Unavailable"
+                                       : "Error";
+  mg_printf(c,
+            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: "
+            "no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, "
+            "POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: "
+            "Content-Type\r\nAccess-Control-Expose-Headers: Location\r\n%s\r\n",
+            status, reason, type, size, extra ? extra : "");
+  if (size) mg_write(c, data, size);
+  return status;
+}
+static int error_response(struct mg_connection* c, int status, const char* message) {
+  return response(c, status, "text/plain", message, strlen(message), NULL);
+}
+static int source_query(const struct mg_connection* c) {
+  const struct mg_request_info* r = mg_get_request_info(c);
+  char src[64];
+  if (!r->query_string) return 1;
+  int n = mg_get_var(r->query_string, strlen(r->query_string), "src", src, sizeof(src));
+  return n == -1 || (n > 0 && !strcmp(src, "chamber"));
+}
+static int read_body(struct mg_connection* c, char* out, size_t cap) {
+  const struct mg_request_info* r = mg_get_request_info(c);
+  if (r->content_length <= 0 || (unsigned long long)r->content_length >= cap) return -1;
+  size_t length = (size_t)r->content_length, at = 0;
+  while (at < length) {
+    int n = mg_read(c, out + at, length - at);
+    if (n <= 0) return -1;
+    at += (size_t)n;
+  }
+  out[length] = 0;
+  return (int)length;
+}
+static const char player[] =
+    "<!doctype html><html><head><meta name='viewport' "
+    "content='width=device-width,initial-scale=1'><title>K2 Camera</title>"
+    "<style>body{margin:0;background:#111;color:#eee;font:16px "
+    "sans-serif}video{width:100%;max-height:100vh}p{padding:12px}</style></head><body>"
+    "<video id='video' autoplay muted playsinline></video><p id='status'>Connecting to "
+    "camera…</p><script>"
+    "let pc,ws,retry;const "
+    "video=document.getElementById('video'),status=document.getElementById('status');"
+    "async function "
+    "start(){clearTimeout(retry);pc?.close();ws?.close();status.textContent='Connecting to "
+    "camera…';"
+    "pc=new RTCPeerConnection({iceServers:[]});pc.addTransceiver('video',{direction:'recvonly'});"
+    "pc.ontrack=e=>{video.srcObject=new MediaStream([e.track]);video.play().catch(()=>{});};"
+    "pc.onicecandidate=e=>{if(e.candidate&&ws.readyState===1)ws.send(JSON.stringify({type:'webrtc/"
+    "candidate',value:e.candidate.candidate}));};"
+    "pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected')status.textContent='';"
+    "else if(pc.connectionState==='failed'||pc.connectionState==='disconnected')ws?.close();};"
+    "ws=new "
+    "WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/"
+    "ws'+location.search);"
+    "ws.onopen=async()=>{try{const offer=await pc.createOffer();await "
+    "pc.setLocalDescription(offer);ws.send(JSON.stringify({type:'webrtc/"
+    "offer',value:offer.sdp}));}catch(e){status.textContent='Camera connection failed';}};"
+    "ws.onmessage=async e=>{const m=JSON.parse(e.data);if(m.type==='webrtc/answer'){try{await "
+    "pc.setRemoteDescription({type:'answer',sdp:m.value});}catch(e){status.textContent='Camera "
+    "connection failed';}}else if(m.type==='error')status.textContent=m.value;};"
+    "ws.onclose=()=>{status.textContent='Camera disconnected. "
+    "Reconnecting…';retry=setTimeout(start,2000);};}"
+    "start();window.addEventListener('pagehide',()=>{ws.onclose=null;ws.close();pc.close();});</"
+    "script></body></html>";
+static int snapshot_request(struct mg_connection* c) {
+  pthread_mutex_lock(&g.mutex);
+  if (g.snapshot_jobs >= 2) {
+    pthread_mutex_unlock(&g.mutex);
+    return error_response(c, 503, "Snapshot workers busy");
+  }
+  g.snapshot_jobs++;
+  uint64_t generation = g.generation, errors = g.errors;
+  wake_loop();
+  struct timespec until;
+  clock_gettime(CLOCK_MONOTONIC, &until);
+  until.tv_sec += 10;
+  int wait = 0;
+  while (!stopped && g.errors == errors && (g.generation <= generation || !g.cache.frames) && !wait)
+    wait = pthread_cond_timedwait(&g.frame, &g.mutex, &until);
+  uint8_t* h264 = NULL;
+  size_t size = 0;
+  unsigned frames = 0;
+  if (!stopped && g.errors == errors && g.generation > generation && g.cache.frames) {
+    size = g.cache.size;
+    frames = g.cache.frames;
+    h264 = malloc(size);
+    if (h264) memcpy(h264, g.cache.data, size);
+  }
+  pthread_mutex_unlock(&g.mutex);
+  uint8_t* jpeg = NULL;
+  size_t jpeg_size = 0;
+  int success = h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, &jpeg, &jpeg_size) == 0;
+  free(h264);
+  pthread_mutex_lock(&g.mutex);
+  g.snapshot_jobs--;
+  pthread_mutex_unlock(&g.mutex);
+  wake_loop();
+  int status = success ? response(c, 200, "image/jpeg", jpeg, jpeg_size, NULL)
+                       : error_response(c, 503, "Snapshot unavailable");
+  free(jpeg);
+  return status;
+}
+static int request(struct mg_connection* c, void* data) {
+  (void)data;
+  const struct mg_request_info* r = mg_get_request_info(c);
+  const char* uri = r->local_uri;
+  if (!uri) return error_response(c, 400, "Invalid path");
+  if (!strcmp(r->request_method, "OPTIONS")) return response(c, 204, "text/plain", NULL, 0, NULL);
+  if (!source_query(c)) return error_response(c, 404, "Unknown camera");
+  if (!strcmp(r->request_method, "GET")) {
+    if (!strcmp(uri, "/") || !strcmp(uri, "/stream.html") || !strcmp(uri, "/webrtc.html"))
+      return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
+    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c);
+    if (!strcmp(uri, "/api/capabilities")) {
+      const char* json =
+          "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
+          "\"offerer\":false,\"answerer\":true,\"codec\":\"H264\","
+          "\"packetization_mode\":1,\"ice\":\"passive-or-full-ipv4\","
+          "\"local_candidates\":\"host-srflx-relay\",\"local_turn\":true,\"ice_config_version\":1,"
+          "\"turn_udp\":true,\"turn_tcp\":false,"
+          "\"session_lifetime\":\"websocket\"}";
+      return response(c, 200, "application/json", json, strlen(json), NULL);
+    }
+    if (!strcmp(uri, "/api/streams") || !strcmp(uri, "/api/status")) {
+      pthread_mutex_lock(&g.mutex);
+      unsigned viewers = peer_count() + rtsp_viewers(&g.rtsp);
+      int capture = g.capturing;
+      uint64_t frames = g.generation;
+      pthread_mutex_unlock(&g.mutex);
+      char json[2048];
+      if (!strcmp(uri, "/api/status"))
+        snprintf(json, sizeof(json),
+                 "{\"implementation\":\"native\",\"revision\":\"%s\",\"srtp_backend\":\"%s\","
+                 "\"viewers\":%u,\"capture_"
+                 "active\":%s,\"frames\":%llu,\"width\":%u,\"height\":%u,\"fps\":%u}",
+                 K2_REVISION, K2_SRTP_BACKEND, viewers, capture ? "true" : "false",
+                 (unsigned long long)frames, g.config.width, g.config.height, g.config.fps);
+      else {
+        snprintf(json, sizeof(json), "{\"chamber\":{\"producers\":[%s],\"consumers\":[",
+                 capture ? "{\"type\":\"native-h264\"}" : "");
+        for (unsigned i = 0; i < viewers; i++) strcat(json, i ? ",{}" : "{}");
+        strcat(json, "]}}");
+      }
+      return response(c, 200, "application/json", json, strlen(json), NULL);
+    }
+    return error_response(c, 404, "Not found");
+  }
+  if (!strcmp(uri, "/api/webrtc") && !strcmp(r->request_method, "POST")) {
+    char *offer = malloc(K2_SDP_MAX + 1), *answer = malloc(K2_SDP_MAX + 1);
+    if (!offer || !answer) {
+      free(offer);
+      free(answer);
+      return error_response(c, 503, "Out of resources");
+    }
+    int size = read_body(c, offer, K2_SDP_MAX + 1);
+    if (size < 0) {
+      free(offer);
+      free(answer);
+      return error_response(c, 400, "Invalid SDP body");
+    }
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = reserve_peer(NULL);
+    int status = 503;
+    unsigned id = 0;
+    if (v) {
+      if (!answer_peer(v, offer, (size_t)size, answer, K2_SDP_MAX + 1)) {
+        status = 201;
+        id = v->id;
+      } else {
+        release_peer(v);
+        status = 400;
+      }
+    }
+    pthread_mutex_unlock(&g.mutex);
+    free(offer);
+    char location[128];
+    snprintf(location, sizeof(location), "Location: /api/webrtc/%u\r\n", id);
+    int result = status == 201
+                     ? response(c, 201, "application/sdp", answer, strlen(answer), location)
+                     : error_response(
+                           c, status,
+                           status == 400 ? "Unsupported SDP offer" : "Camera viewer limit reached");
+    free(answer);
+    return result;
+  }
+  if (!strncmp(uri, "/api/webrtc/", 12) && !strcmp(r->request_method, "DELETE")) {
+    char* end;
+    unsigned long id = strtoul(uri + 12, &end, 10);
+    if (!id || *end || id > UINT32_MAX) return error_response(c, 400, "Invalid session");
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer((unsigned)id);
+    if (v && !v->ws) release_peer(v);
+    pthread_mutex_unlock(&g.mutex);
+    return response(c, 204, "text/plain", NULL, 0, NULL);
+  }
+  return error_response(c, 405, "Method not allowed");
+}
+static int websocket_connect(const struct mg_connection* c, void* data) {
+  (void)data;
+  if (!source_query(c)) return 1;
+  pthread_mutex_lock(&g.mutex);
+  int full = peer_count() + rtsp_viewers(&g.rtsp) >= g.config.max_viewers;
+  pthread_mutex_unlock(&g.mutex);
+  return full;
+}
+static void websocket_ready(struct mg_connection* c, void* data) {
+  (void)data;
+  WsSession* s = calloc(1, sizeof(*s));
+  if (!s) {
+    k2_http_shutdown(c);
+    return;
+  }
+  pthread_mutex_lock(&g.mutex);
+  Viewer* v = reserve_peer(c);
+  if (v) s->id = v->id;
+  pthread_mutex_unlock(&g.mutex);
+  if (!s->id) {
+    free(s);
+    k2_http_shutdown(c);
+    return;
+  }
+  mg_set_user_connection_data(c, s);
+  wake_loop();
+}
+// Called with the transport mutex held; never includes SDP, addresses or credentials.
+static char* session_json(Viewer* v, unsigned id, const char* override, const char* error) {
+  cJSON* reply = cJSON_CreateObject();
+  cJSON* session = cJSON_CreateObject();
+  cJSON_AddStringToObject(reply, "type", "webrtc/session");
+  cJSON_AddItemToObject(reply, "value", session);
+  const char* state = override ? override
+                      : v && v->pc
+                          ? peer_connection_state_to_string(peer_connection_get_state(v->pc))
+                      : v ? "new"
+                          : "closed";
+  cJSON_AddNumberToObject(session, "version", 1);
+  cJSON_AddNumberToObject(session, "id", id);
+  cJSON_AddStringToObject(session, "state", state);
+  cJSON_AddStringToObject(session, "error", error);
+  cJSON_AddBoolToObject(session, "answer_sent", v && v->answer_sent);
+  cJSON_AddBoolToObject(session, "ice_connected", v && v->pc && k2_peer_ice_ready(v->pc));
+  if (v && v->ice) cJSON_AddItemToObject(session, "ice", k2_ice_status(v->ice));
+  char* json = cJSON_PrintUnformatted(reply);
+  cJSON_Delete(reply);
+  return json;
+}
+static void wipe_signal(cJSON* node) {
+  for (; node; node = node->next) {
+    if (node->valuestring) explicit_bzero(node->valuestring, strlen(node->valuestring));
+    wipe_signal(node->child);
+  }
+}
+static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t n, void* data) {
+  (void)data;
+  WsSession* s = mg_get_user_connection_data(c);
+  if (!s) return 0;
+  int opcode = bits & 15;
+  if (opcode == 8) return 0;
+  if (opcode == 9 || opcode == 10) return 1;
+  if (opcode != 0 && opcode != 1) return 0;
+  if (n > 65536 - s->size) return 0;
+  memcpy(s->data + s->size, bytes, n);
+  s->size += n;
+  if (!(bits & 128)) return 1;
+  s->data[s->size] = 0;
+  const char* parse_end = NULL;
+  cJSON* o = cJSON_ParseWithLengthOpts(s->data, s->size + 1, &parse_end, 1);
+  if (memchr(s->data, 0, s->size)) {
+    wipe_signal(o);
+    cJSON_Delete(o);
+    return 0;
+  }
+  explicit_bzero(s->data, s->size);
+  s->size = 0;
+  const cJSON *type = cJSON_GetObjectItemCaseSensitive(o, "type"),
+              *value = cJSON_GetObjectItemCaseSensitive(o, "value");
+  if (!cJSON_IsString(type) ||
+      (!cJSON_IsString(value) && strcmp(type->valuestring, "webrtc/config"))) {
+    wipe_signal(o);
+    cJSON_Delete(o);
+    return 0;
+  }
+  int fields = 0;
+  for (const cJSON* field = o ? o->child : NULL; field; field = field->next) {
+    if (!field->string || (strcmp(field->string, "type") && strcmp(field->string, "value"))) {
+      wipe_signal(o);
+      cJSON_Delete(o);
+      return 0;
+    }
+    fields++;
+  }
+  if (fields != 2) {
+    wipe_signal(o);
+    cJSON_Delete(o);
+    return 0;
+  }
+  int ok = 1;
+  if (!strcmp(type->valuestring, "webrtc/config")) {
+    K2IceConfig config;
+    int valid = k2_ice_config(&config, value) == 0;
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer(s->id);
+    valid = valid && v && !v->pc && !v->configured;
+    if (valid) {
+      v->ice_config = config;
+      v->configured = 1;
+    }
+    pthread_mutex_unlock(&g.mutex);
+    explicit_bzero(&config, sizeof(config));
+    if (valid) {
+      const char* reply = "{\"type\":\"webrtc/config\",\"value\":{\"version\":1}}";
+      mg_websocket_write(c, 1, reply, strlen(reply));
+    } else
+      ok = 0;
+  } else if (!strcmp(type->valuestring, "webrtc/session") && !value->valuestring[0]) {
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer(s->id);
+    char* json = session_json(v, s->id, NULL, "none");
+    pthread_mutex_unlock(&g.mutex);
+    if (json) {
+      mg_websocket_write(c, 1, json, strlen(json));
+      free(json);
+    } else
+      ok = 0;
+
+  } else if (!strcmp(type->valuestring, "webrtc/close") && !value->valuestring[0]) {
+    ok = 0;
+  } else if (!strcmp(type->valuestring, "webrtc/offer")) {
+    char* answer = malloc(K2_SDP_MAX + 1);
+    if (!answer) {
+      wipe_signal(o);
+      cJSON_Delete(o);
+      return 0;
+    }
+    pthread_mutex_lock(&g.mutex);
+    Viewer* v = find_peer(s->id);
+    int success = v && answer_peer(v, value->valuestring, strlen(value->valuestring), answer,
+                                   K2_SDP_MAX + 1) == 0;
+    if (!success && v) release_peer(v);
+    pthread_mutex_unlock(&g.mutex);
+    cJSON* reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "type", success ? "webrtc/answer" : "error");
+    cJSON_AddStringToObject(reply, "value", success ? answer : "Unsupported camera offer");
+    char* json = cJSON_PrintUnformatted(reply);
+    if (json) {
+      int written = mg_websocket_write(c, 1, json, strlen(json));
+      pthread_mutex_lock(&g.mutex);
+      Viewer* v = find_peer(s->id);
+      if (v && success && written > 0) {
+        v->answer_sent = 1;
+        fprintf(stderr, "Viewer %u: answer sent\n", v->id);
+      }
+      pthread_mutex_unlock(&g.mutex);
+      if (written <= 0) ok = 0;
+      free(json);
+    } else
+      ok = 0;
+    cJSON_Delete(reply);
+    free(answer);
+    if (!success) ok = 0;
+  } else if (!strcmp(type->valuestring, "webrtc/candidate")) {
+    ok = ++s->candidates <= 128 && signaling_candidate(value->valuestring) == 0;
+    if (ok) {
+      pthread_mutex_lock(&g.mutex);
+      Viewer* v = find_peer(s->id);
+      ok = v != NULL;
+      if (v && v->ice)
+        ok = k2_ice_candidate(v->ice, value->valuestring) == 0;
+      else if (v && v->configured && !v->pc) {
+        if (v->early_count == 16)
+          ok = 0;
+        else
+          strcpy(v->early_candidates[v->early_count++], value->valuestring);
+      }
+      pthread_mutex_unlock(&g.mutex);
+      wake_loop();
+    }
+  } else
+    ok = 0;
+  // Incoming authenticated ICE checks discover peer-reflexive endpoints, including mDNS peers.
+  wipe_signal(o);
+  cJSON_Delete(o);
+  return ok;
+}
+static void websocket_close(const struct mg_connection* c, void* data) {
+  (void)data;
+  WsSession* s = mg_get_user_connection_data(c);
+  if (!s) return;
+  pthread_mutex_lock(&g.mutex);
+  Viewer* v = find_peer(s->id);
+  if (v && v->ws == c) release_peer(v);
+  pthread_mutex_unlock(&g.mutex);
+  explicit_bzero(s, sizeof(*s));
+  free(s);
+  mg_set_user_connection_data(c, NULL);
+}
+static void publish_frame(const uint8_t* data, size_t size) {
+  int idr = h264_has(data, size, 5);
+  h264_cache_push(&g.cache, data, size);
+  if (h264_has(data, size, 1) || idr) {
+    g.generation++;
+    pthread_cond_broadcast(&g.frame);
+  }
+  const uint8_t* frame = idr && g.cache.frames == 1 ? g.cache.data : data;
+  size_t n = idr && g.cache.frames == 1 ? g.cache.size : size;
+  for (int i = 0; i < MAX_PEERS; i++) {
+    Viewer* v = &g.peers[i];
+    if (!v->pc || peer_connection_get_state(v->pc) != PEER_CONNECTION_CONNECTED) continue;
+    if (v->waiting && !idr) continue;
+    v->waiting = 0;
+    peer_connection_send_video(v->pc, frame, n);
+  }
+  rtsp_publish(&g.rtsp, frame, n, idr);
+}
+int main(int argc, char** argv) {
+  int cfg = config_load(&g.config, argc, argv);
+  if (cfg > 0) return 0;
+  if (cfg < 0) {
+    fprintf(stderr, "Invalid camera configuration\n");
+    return 2;
+  }
+  struct in_addr address;
+  if (inet_pton(AF_INET, g.config.ice_address, &address) != 1 || address.s_addr == INADDR_ANY) {
+    fprintf(stderr, "Set ice_address to a reachable IPv4 address\n");
+    return 2;
+  }
+  pthread_mutex_init(&g.mutex, NULL);
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  pthread_cond_init(&g.frame, &attr);
+  pthread_condattr_destroy(&attr);
+  if (pipe2(g.wakeup, O_CLOEXEC | O_NONBLOCK) || h264_cache_init(&g.cache) || peer_init()) {
+    fprintf(stderr, "Native service initialization failed\n");
+    return 1;
+  }
+  g.source.fd = -1;
+  g.rtsp.listener = -1;
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGINT, signal_stop);
+  signal(SIGTERM, signal_stop);
+  if (rtsp_start(&g.rtsp, g.config.rtsp_listen, g.config.fps)) {
+    fprintf(stderr, "RTSP listener failed\n");
+    return 1;
+  }
+  mg_init_library(0);
+  const char* options[] = {"listening_ports",
+                           g.config.listen,
+                           "num_threads",
+                           "8",
+                           "enable_keep_alive",
+                           "yes",
+                           "request_timeout_ms",
+                           "10000",
+                           "websocket_timeout_ms",
+                           "15000",
+                           "enable_websocket_ping_pong",
+                           "yes",
+                           "max_request_size",
+                           "32768",
+                           NULL};
+  struct mg_context* http = mg_start(NULL, NULL, options);
+  if (!http) {
+    rtsp_stop(&g.rtsp);
+    fprintf(stderr, "HTTP listener failed\n");
+    return 1;
+  }
+  mg_set_request_handler(http, "/", request, NULL);
+  mg_set_websocket_handler(http, "/api/ws", websocket_connect, websocket_ready, websocket_data,
+                           websocket_close, NULL);
+  uint8_t* frame = malloc(K2_FRAME_MAX);
+  if (!frame) stopped = 1;
+  fprintf(stderr, "Native camera service started (%s)\n", K2_REVISION);
+  while (!stopped) {
+    struct pollfd fds[16] = {{.fd = g.wakeup[0], .events = POLLIN}};
+    unsigned nfds = 1;
+    int timeout = 1000;
+    pthread_mutex_lock(&g.mutex);
+    uint64_t now = monotonic_ms();
+    for (int i = 0; i < MAX_PEERS; i++)
+      if (g.peers[i].id) {
+        Viewer* v = &g.peers[i];
+        PeerConnectionState state = v->pc ? peer_connection_get_state(v->pc) : PEER_CONNECTION_NEW;
+        if (state == PEER_CONNECTION_CLOSED || state == PEER_CONNECTION_FAILED ||
+            ((!v->pc || state != PEER_CONNECTION_CONNECTED) &&
+             now - v->created > (v->configured ? 60000U : 20000U))) {
+          const char* reason =
+              state == PEER_CONNECTION_CLOSED ? "connection_closed"
+              : state == PEER_CONNECTION_FAILED
+                  ? (v->ice && strcmp(k2_ice_error(v->ice), "none") ? k2_ice_error(v->ice)
+                                                                    : "transport_failed")
+              : !v->pc                   ? "offer_timeout"
+              : k2_peer_ice_ready(v->pc) ? "dtls_timeout"
+                                         : "ice_timeout";
+          fprintf(stderr, "Viewer %u: released (%s)\n", v->id, reason);
+          if (v->ws) {
+            char* report = session_json(
+                v, v->id, state == PEER_CONNECTION_CLOSED ? "closed" : "failed", reason);
+            if (report) {
+              mg_websocket_write((struct mg_connection*)v->ws, 1, report, strlen(report));
+              free(report);
+            }
+            k2_http_shutdown(v->ws);
+          }
+          release_peer(v);
+          continue;
+        }
+        if (v->ice) {
+          k2_ice_tick(v->ice);
+          char candidate[256];
+          while (v->answer_sent && k2_ice_local_candidate(v->ice, candidate, sizeof(candidate))) {
+            cJSON* message = cJSON_CreateObject();
+            cJSON_AddStringToObject(message, "type", "webrtc/candidate");
+            cJSON_AddStringToObject(message, "value", candidate);
+            cJSON_AddStringToObject(message, "sdpMid", v->video_mid);
+            cJSON_AddNumberToObject(message, "sdpMLineIndex", v->video_mline);
+            char* json = cJSON_PrintUnformatted(message);
+            if (json) {
+              mg_websocket_write((struct mg_connection*)v->ws, 1, json, strlen(json));
+              free(json);
+            }
+            cJSON_Delete(message);
+          }
+        }
+        if (v->pc && k2_peer_ice_ready(v->pc) && !v->ice_connected) {
+          v->ice_connected = 1;
+          fprintf(stderr, "Viewer %u: ICE connected; DTLS negotiating\n", v->id);
+        }
+        if (v->pc) {
+          fds[nfds++] = (struct pollfd){.fd = k2_peer_socket_fd(v->pc), .events = POLLIN};
+          if (state != PEER_CONNECTION_CONNECTED && (!v->ice || k2_ice_ready(v->ice) > 0))
+            timeout = 20;
+        }
+      }
+    unsigned rtsp = rtsp_viewers(&g.rtsp);
+    int need = connected_count() || g.snapshot_jobs || rtsp;
+    if (need && !g.capturing && now >= g.retry) {
+      if (source_open(&g.source, g.config.device, g.config.fixture, g.config.width, g.config.height,
+                      g.config.fps) == 0) {
+        g.capturing = 1;
+        h264_cache_clear(&g.cache);
+      } else {
+        g.errors++;
+        g.retry = now + 1000;
+        pthread_cond_broadcast(&g.frame);
+        fprintf(stderr, "Camera capture unavailable: %s\n", strerror(errno));
+      }
+    }
+    if (!need && g.capturing) {
+      source_close(&g.source);
+      g.capturing = 0;
+      h264_cache_clear(&g.cache);
+    }
+    if (g.capturing) {
+      if (g.source.fd >= 0) fds[nfds++] = (struct pollfd){.fd = g.source.fd, .events = POLLIN};
+      if (g.source.fixture) {
+        uint64_t now_ms = monotonic_ms();
+        int until = g.source.due_ms > now_ms ? (int)(g.source.due_ms - now_ms) : 0;
+        if (timeout > until) timeout = until;
+      }
+    }
+    nfds += rtsp_pollfds(&g.rtsp, fds + nfds, 16 - nfds);
+    pthread_mutex_unlock(&g.mutex);
+    if (poll(fds, nfds, timeout) < 0 && errno != EINTR) break;
+    char bytes[128];
+    while (read(g.wakeup[0], bytes, sizeof(bytes)) > 0) {
+    }
+    pthread_mutex_lock(&g.mutex);
+    rtsp_step(&g.rtsp, g.config.max_viewers - peer_count());
+    for (int i = 0; i < MAX_PEERS; i++)
+      if (g.peers[i].pc) peer_connection_loop(g.peers[i].pc);
+    if (g.capturing) {
+      for (int i = 0; i < 4; i++) {
+        int n = source_read(&g.source, frame, K2_FRAME_MAX);
+        if (n == 0) break;
+        if (n < 0) {
+          source_close(&g.source);
+          g.capturing = 0;
+          h264_cache_clear(&g.cache);
+          g.errors++;
+          g.retry = monotonic_ms() + 1000;
+          pthread_cond_broadcast(&g.frame);
+          break;
+        }
+        publish_frame(frame, (size_t)n);
+      }
+    }
+    pthread_mutex_unlock(&g.mutex);
+  }
+  stopped = 1;
+  pthread_mutex_lock(&g.mutex);
+  pthread_cond_broadcast(&g.frame);
+  for (int i = 0; i < MAX_PEERS; i++) {
+    if (g.peers[i].ws) k2_http_shutdown(g.peers[i].ws);
+    release_peer(&g.peers[i]);
+  }
+  source_close(&g.source);
+  rtsp_stop(&g.rtsp);
+  pthread_mutex_unlock(&g.mutex);
+  mg_stop(http);
+  mg_exit_library();
+  peer_deinit();
+  free(frame);
+  free(g.cache.data);
+  close(g.wakeup[0]);
+  close(g.wakeup[1]);
+  return 0;
+}

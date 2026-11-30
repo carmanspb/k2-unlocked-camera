@@ -1,3 +1,9 @@
 [submodule "third_party/libpeer"]
 	path = third_party/libpeer
 	url = https://github.com/sepfy/libpeer.git
+[submodule "third_party/civetweb"]
+	path = third_party/civetweb
+	url = https://github.com/civetweb/civetweb.git
+[submodule "third_party/libjuice"]
+	path = third_party/libjuice
+	url = https://github.com/paullouisageneau/libjuice.git

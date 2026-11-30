@@ -1,3 +1,4 @@
 # Preserve upstream license text and unified-diff context verbatim.
 licenses/*.txt -whitespace
-build-support/*.patch -whitespace
+licenses/*.md -whitespace
+cmake/patches/*.patch -whitespace

@@ -1,0 +1,83 @@
+# Development
+
+Build outputs belong under `build/`. The tracked [CMake presets](../../CMakePresets.json) define the same build layouts locally and in CI. Personal overrides belong in ignored `CMakeUserPresets.json`.
+
+## Requirements
+
+Linux, Git, a C11 compiler, CMake 3.24 or later, Make, patch, and Python 3 with `jinja2` and `jsonschema`. Host SRTP acceleration requires OpenSSL 3 development files. ARMv7 builds need the GNU hard-float cross compiler. Generated-video tests require FFmpeg, Node 22 or later, and Chrome.
+
+On Debian/Ubuntu:
+
+```sh
+sudo apt-get install build-essential cmake git patch libssl-dev ffmpeg python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
+```
+
+Install Node and Chrome through the normal platform packages. Bootstrap pinned sources from the repository root:
+
+```sh
+./tools/bootstrap.sh
+```
+
+Presets use `/usr/bin/python3`; override it with `-DPython3_EXECUTABLE=<PYTHON_EXECUTABLE>` when the required modules are installed elsewhere.
+
+## Build presets
+
+| Preset | Directory | Contents |
+| --- | --- | --- |
+| `host` | `build/host/` | Release service, test executables and optional prototype; full developer checks. |
+| `asan` | `build/asan/` | Debug service/tests with AddressSanitizer and UndefinedBehaviorSanitizer. |
+| `release` | `build/release/` | Host service only; tests, relay fixtures and prototype disabled. |
+| `armv7` | `build/armv7/` | Static ARMv7 service only; tests and prototype disabled. |
+
+```sh
+cmake --preset host
+cmake --build --preset host --parallel 2
+ctest --preset host
+python3 tests/service_smoke.py --binary build/host/k2-camera --browser
+```
+
+The browser suite uses generated multislice H.264 and private loopback listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets.
+
+Check formatting:
+
+```sh
+clang-format --dry-run --Werror src/*.c src/*.h src/prototype/*.c src/prototype/*.h tests/*.c
+```
+
+For sanitizer checks:
+
+```sh
+cmake --preset asan
+cmake --build --preset asan --parallel 2
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --preset asan
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 python3 tests/service_smoke.py --binary build/asan/k2-camera --browser
+```
+
+For normal TURN allocation renewal:
+
+```sh
+./build/host/ice-transport-test 550
+```
+
+This runs low-traffic bidirectional fixture data long enough to observe a normal refresh. The regular CTest case runs for three seconds. Keep renewal observations separate from the short CI checks.
+
+## Release preparation
+
+Release binaries are generated, not checked into Git:
+
+```sh
+cmake --preset release
+cmake --build --preset release --parallel 2
+cmake --preset armv7
+cmake --build --preset armv7 --parallel 2
+```
+
+The artifacts are `build/release/k2-camera` and `build/armv7/k2-camera`. Cross-compilation does not execute target tests. The ARM preset links statically and defaults to portable SRTP crypto; see [target crypto configuration](dependencies.md#srtp-crypto).
+
+K2 Unlocked owns firmware assembly and release packaging. Supply the selected binary, a configuration template, application/third-party notices and the corresponding covered source required by dependency licenses. Do not ship developer fixtures, private configuration, logs or build caches. `dist/` and `artifacts/` are ignored staging locations, not source directories. A release profile does not install, register or start a service.
+
+## CI
+
+`build (host)` uses the host preset, runs CTest, formatting and generated-video browser checks. `build (armv7)` uses the ARM preset and cross-builds the service. Both verify that submodule checkouts remain unchanged. Their check names stay stable for branch protection.
+
+See [architecture](architecture.md), [dependencies and patches](dependencies.md), [prototype interface](prototype.md), and the shared [contribution guide](../../CONTRIBUTING.md).
