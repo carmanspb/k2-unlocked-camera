@@ -10,6 +10,7 @@
 #define K2_RTSP_QUEUE (256 * 1024)
 typedef struct {
   int fd, playing, setup, channel, waiting;
+  int packetizing, drop_pending;
   uint64_t touched;
   char input[8193];
   size_t input_size;

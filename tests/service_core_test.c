@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "h264_cache.h"
 #include "ice_transport.h"
 #include "rtp.h"
+#include "rtsp_server.h"
 #include "service_config.h"
 #include "signaling.h"
 #include "stun.h"
@@ -157,7 +159,48 @@ static int test_ice_config(void) {
   }
   return 0;
 }
+static int test_rtsp_overflow(void) {
+  RtspServer server;
+  CHECK(!rtsp_start(&server, "", 15));
+  int peers[2][2];
+  for (int i = 0; i < 2; i++) {
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, peers[i]));
+    server.clients[i].fd = peers[i][0];
+    server.clients[i].output = malloc(K2_RTSP_QUEUE);
+    CHECK(server.clients[i].output);
+    const char* request =
+        "SETUP /chamber/trackID=0 RTSP/1.0\r\nCSeq: 1\r\n"
+        "Transport: RTP/AVP/TCP;interleaved=0-1\r\n\r\n"
+        "PLAY /chamber RTSP/1.0\r\nCSeq: 2\r\n\r\n";
+    CHECK(send(peers[i][1], request, strlen(request), 0) == (ssize_t)strlen(request));
+  }
+  rtsp_step(&server, 4);
+  CHECK(rtsp_viewers(&server) == 2);
+  uint8_t frame[6000];
+  memset(frame, 0x55, sizeof(frame));
+  memcpy(frame, "\0\0\0\1\x65", 5);
+  // A nearly full slow-reader queue must not destroy the active packetizer.
+  server.clients[0].output_size = K2_RTSP_QUEUE - 100;
+  rtsp_publish(&server, frame, sizeof(frame), 1);
+  CHECK(server.clients[0].fd == -1 && !server.clients[0].output);
+  CHECK(rtsp_viewers(&server) == 1 && server.clients[1].output_size > 6000);
+  rtsp_publish(&server, frame, sizeof(frame), 0);
+  CHECK(server.clients[1].output_size > 12000);
+  // A single oversized frame must release the remaining viewer safely too.
+  size_t size = K2_RTSP_QUEUE + 6000;
+  uint8_t* large = malloc(size);
+  CHECK(large);
+  memset(large, 0x55, size);
+  memcpy(large, "\0\0\0\1\x65", 5);
+  rtsp_publish(&server, large, size, 1);
+  free(large);
+  CHECK(!rtsp_viewers(&server) && !server.clients[1].output);
+  rtsp_stop(&server);
+  for (int i = 0; i < 2; i++) close(peers[i][1]);
+  return 0;
+}
 int main(void) {
+  CHECK(!test_rtsp_overflow());
   CHECK(!test_ice_config());
   CHECK(!test_candidates());
   CHECK(!test_packets());

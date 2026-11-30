@@ -22,14 +22,17 @@ static void drop(RtspClient* c) {
   c->fd = -1;
 }
 static int queue(RtspClient* c, const void* data, size_t size) {
-  if (c->fd < 0) return -1;
+  if (c->fd < 0 || c->drop_pending) return -1;
   if (c->output_offset) {
     memmove(c->output, c->output + c->output_offset, c->output_size - c->output_offset);
     c->output_size -= c->output_offset;
     c->output_offset = 0;
   }
   if (size > K2_RTSP_QUEUE - c->output_size) {
-    drop(c);
+    if (c->packetizing)
+      c->drop_pending = 1;
+    else
+      drop(c);
     return -1;
   }
   memcpy(c->output + c->output_size, data, size);
@@ -284,6 +287,10 @@ void rtsp_publish(RtspServer* s, const uint8_t* frame, size_t size, int idr) {
     RtspClient* c = &s->clients[i];
     if (c->fd < 0 || c->playing <= 0 || (c->waiting && !idr)) continue;
     c->waiting = 0;
+    // Packet callbacks can overflow the queue; preserve the encoder until it returns.
+    c->packetizing = 1;
     rtp_encoder_encode(&c->encoder, frame, size);
+    c->packetizing = 0;
+    if (c->drop_pending) drop(c);
   }
 }
