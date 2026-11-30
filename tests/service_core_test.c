@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include "service_config.h"
 #include "signaling.h"
 #include "stun.h"
+#include "socket.h"
 #define CHECK(x)                                             \
   do {                                                       \
     if (!(x)) {                                              \
@@ -199,7 +201,20 @@ static int test_rtsp_overflow(void) {
   for (int i = 0; i < 2; i++) close(peers[i][1]);
   return 0;
 }
+static int test_socket_close(void) {
+  UdpSocket socket = {.fd = open("/dev/null", O_RDONLY)};
+  CHECK(socket.fd >= 0);
+  udp_socket_close(&socket);
+  CHECK(socket.fd == -1);
+  int replacement = open("/dev/null", O_RDONLY);
+  CHECK(replacement >= 0);
+  udp_socket_close(&socket);
+  CHECK(fcntl(replacement, F_GETFD) >= 0);
+  close(replacement);
+  return 0;
+}
 int main(void) {
+  CHECK(!test_socket_close());
   CHECK(!test_rtsp_overflow());
   CHECK(!test_ice_config());
   CHECK(!test_candidates());

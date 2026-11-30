@@ -26,6 +26,7 @@ include(CTest)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libjuice-relay.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-ice.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-socket.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-camera.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-service.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/civetweb-http.patch")
@@ -39,6 +40,9 @@ set(PEER_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/libpeer")
 file(REMOVE_RECURSE "${PEER_SOURCE}")
 file(MAKE_DIRECTORY "${PEER_SOURCE}")
 file(COPY "${UPSTREAM}/src" "${UPSTREAM}/include" DESTINATION "${PEER_SOURCE}")
+execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-socket.patch"
+  WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${PATCH_EXECUTABLE}" --batch -p1 -i
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/libpeer-camera.patch"
   WORKING_DIRECTORY "${PEER_SOURCE}" COMMAND_ERROR_IS_FATAL ANY)
