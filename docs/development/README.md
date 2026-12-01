@@ -36,7 +36,7 @@ ctest --preset host
 python3 tests/service_smoke.py --binary build/host/k2-camera --browser
 ```
 
-The browser suite uses generated multislice H.264 and private loopback listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets.
+The browser suite uses generated multislice H.264 and temporary local listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets. The network checks simulate multiple interfaces and DHCP replacement; `network-refresh` verifies that the same running service produces new SDP candidates after a simulated address change, without capturing video.
 
 Check formatting:
 

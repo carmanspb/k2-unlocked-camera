@@ -1,7 +1,6 @@
 {
   "listen": "127.0.0.1:1984",
   "rtsp_listen": "127.0.0.1:8554",
-  "ice_address": "127.0.0.1",
   "ice_port": 8555,
   "device": "/dev/video2",
   "width": 1920,

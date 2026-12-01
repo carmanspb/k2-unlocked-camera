@@ -10,7 +10,7 @@ Defaults are 1080p / 15 FPS and four viewers. See [configuration](configuration.
 
 ## Camera URLs
 
-These URLs assume the client and service run on the same host. From another device, replace `localhost` with the configured service address.
+These URLs assume the client and service run on the same host. From another device, replace `localhost` with the service host's current LAN address.
 
 | Consumer | URL |
 | --- | --- |
