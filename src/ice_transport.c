@@ -154,8 +154,7 @@ static void changed(juice_agent_t* agent, juice_state_t state, void* data) {
 static void candidate(juice_agent_t* agent, const char* value, void* data) {
   (void)agent;
   K2Ice* ice = data;
-  // The initial answer already contains the host address and credentials.
-  if (strstr(value, " typ host") || (ice->relay_only && !strstr(value, " typ relay"))) return;
+  if (ice->relay_only && !strstr(value, " typ relay")) return;
   if (!strncmp(value, "a=", 2)) value += 2;
   if (strstr(value, " typ relay")) atomic_fetch_add(&ice->relay_candidates, 1);
   pthread_mutex_lock(&ice->mutex);

@@ -108,6 +108,11 @@ static int test_config(void) {
   CHECK(!config_load(&c, 3, load) && c.fps == 30 && c.height == 720);
   FILE* f = fopen(path, "w");
   CHECK(f);
+  fputs("{\"ice_address\":\"192.0.2.123\"}", f);
+  fclose(f);
+  CHECK(config_load(&c, 3, load) < 0);
+  f = fopen(path, "w");
+  CHECK(f);
   fputs("{\"fps\":true}", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
