@@ -170,7 +170,7 @@ target_compile_definitions(juice-static PRIVATE
   agent_destroy=k2juice_agent_destroy agent_get_local_description=k2juice_agent_get_local_description
   agent_send=k2juice_agent_send agent_update_candidate_pairs=k2juice_agent_update_candidate_pairs
   agent_set_remote_description=k2juice_agent_set_remote_description)
-add_library(camera_service_core STATIC src/ice_transport.c src/source.c src/service_config.c src/signaling.c src/h264_cache.c src/snapshot.c src/rtsp_server.c)
+add_library(camera_service_core STATIC src/network.c src/ice_transport.c src/source.c src/service_config.c src/signaling.c src/h264_cache.c src/snapshot.c src/rtsp_server.c)
 target_compile_options(camera_service_core PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(camera_service_core PUBLIC camera_json camera_peer juice-static m)
 
@@ -192,6 +192,16 @@ if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
 endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+  add_library(address-fixture MODULE tests/address_fixture.c)
+  target_compile_options(address-fixture PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME network-refresh COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/network_refresh.py" $<TARGET_FILE:k2-camera> $<TARGET_FILE:address-fixture>)
+  set_tests_properties(network-refresh PROPERTIES TIMEOUT 20)
+  add_executable(network-test tests/network_test.c src/network.c)
+  target_include_directories(network-test PRIVATE src)
+  target_compile_options(network-test PRIVATE -Wall -Wextra -Werror)
+  target_link_options(network-test PRIVATE -Wl,--wrap=getifaddrs -Wl,--wrap=freeifaddrs)
+  add_test(NAME network-addresses COMMAND network-test)
   add_executable(ice-transport-test tests/ice_transport_test.c)
   target_include_directories(ice-transport-test PRIVATE src)
   target_link_libraries(ice-transport-test PRIVATE camera_service_core)

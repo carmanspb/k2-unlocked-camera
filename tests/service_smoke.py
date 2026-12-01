@@ -52,8 +52,8 @@ def main():
         http, rtsp = port(), port()
         config = root / "camera.json"
         config.write_text(json.dumps({
-            "listen": f"127.0.0.1:{http}", "rtsp_listen": f"127.0.0.1:{rtsp}",
-            "ice_address": "127.0.0.1", "ice_port": udp_ports(),
+            "listen": f"0.0.0.0:{http}", "rtsp_listen": f"127.0.0.1:{rtsp}",
+            "ice_port": udp_ports(),
             "width": 1280, "height": 720, "fps": 15
         }))
         base = f"http://127.0.0.1:{http}/"
@@ -84,6 +84,10 @@ def main():
                                     stdout=subprocess.DEVNULL, stderr=output)
             try:
                 wait(lambda: status()["implementation"] == "native", "startup")
+                # The same wildcard listener remains reachable on another local address.
+                direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with direct.open(f"http://127.0.0.2:{http}/api/status", timeout=3) as response:
+                    assert json.load(response)["implementation"] == "native"
                 assert not status()["capture_active"]
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)

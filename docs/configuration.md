@@ -8,9 +8,8 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 
 | Field | Type / default | Accepted value and effect |
 | --- | --- | --- |
-| `listen` | String, `127.0.0.1:1984` | HTTP/WebSocket listener; use an IPv4 address and port. A LAN client needs a listener reachable from that device. |
+| `listen` | String, `0.0.0.0:1984` | HTTP/WebSocket listener. The wildcard default accepts connections on current IPv4 interfaces, including after an address change. |
 | `rtsp_listen` | String, `127.0.0.1:8554` | RTSP listener. An empty string disables RTSP. |
-| `ice_address` | String, `127.0.0.1` | Local IPv4 interface address used to bind WebRTC and advertise the initial candidate. Use a reachable interface address for LAN clients, not `0.0.0.0`. |
 | `ice_port` | Integer, `8555` | First of four WebRTC UDP ports; range 1024–65531. The default range is 8555–8558. |
 | `device` | String, `/dev/video2` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
@@ -19,13 +18,17 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 | `max_viewers` | Integer, `4` | Shared limit, 1–4, for reserved WebRTC sessions and playing RTSP consumers. |
 | `ffmpeg` | String, `ffmpeg` | Snapshot decoder executable, resolved through PATH or an explicit path. |
 
-`listen` and `rtsp_listen` accept at most 79 bytes, `ice_address` 63, `device` 511 and `ffmpeg` 255. Strings cannot contain CR or LF. Numeric settings must be integers; booleans are not accepted as numbers.
+`listen` and `rtsp_listen` accept at most 79 bytes, `device` 511 and `ffmpeg` 255. Strings cannot contain CR or LF. Numeric settings must be integers; booleans are not accepted as numbers.
 
 The driver must accept the requested H.264 format, dimensions and frame interval exactly. A value within the configuration range is not proof the camera supports it. The service does not transcode or discard dependent H.264 frames to emulate an unsupported mode.
 
 ## Local and LAN operation
 
-The loopback template supports clients on the same host. For LAN viewing, copy `camera-lan.example.json` and replace its documentation address with the service host's IPv4 address in both `listen` and `ice_address`. HTTP and WebRTC use different transports: the HTTP port carries signaling; the four UDP ports carry WebRTC traffic.
+The loopback template limits HTTP signaling to the same host. The LAN template listens on `0.0.0.0`, so it needs no fixed address. HTTP carries signaling; the four UDP ports carry WebRTC traffic.
+
+WebRTC binds UDP sockets to all IPv4 interfaces. Every new session discovers the currently active IPv4 addresses and advertises them as host candidates. Local signaling connections also receive a loopback candidate. Nothing caches or saves the discovered addresses between sessions. After a DHCP change, reconnecting viewers receive fresh candidates without restarting the service; an established session may need to reconnect.
+
+`ice_address` has been removed and is rejected as an unknown field. Remove it from existing configuration files. To follow address changes, replace an explicitly bound HTTP address with `0.0.0.0:1984`.
 
 Service HTTP/WebSocket endpoints have no authentication or built-in TLS. Bind them for the intended trusted network; the distribution owns access control, proxying and startup policy.
 

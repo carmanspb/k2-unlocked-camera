@@ -27,9 +27,8 @@ static int number_value(const cJSON* o, const char* key, unsigned* out, unsigned
   return 0;
 }
 int config_load(ServiceConfig* c, int argc, char** argv) {
-  *c = (ServiceConfig){.listen = "127.0.0.1:1984",
+  *c = (ServiceConfig){.listen = "0.0.0.0:1984",
                        .rtsp_listen = "127.0.0.1:8554",
-                       .ice_address = "127.0.0.1",
                        .device = "/dev/video2",
                        .ffmpeg = "ffmpeg",
                        .width = 1920,
@@ -70,8 +69,8 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
   }
   const cJSON* entry;
   cJSON_ArrayForEach(entry, o) {
-    const char* keys[] = {"listen", "rtsp_listen", "ice_address", "device",   "ffmpeg",
-                          "width",  "height",      "fps",         "ice_port", "max_viewers"};
+    const char* keys[] = {"listen", "rtsp_listen", "device",   "ffmpeg",     "width",
+                          "height", "fps",         "ice_port", "max_viewers"};
     int known = 0;
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
       if (entry->string && !strcmp(entry->string, keys[i])) known = 1;
@@ -82,7 +81,6 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
   }
   int bad = string_value(o, "listen", c->listen, sizeof(c->listen)) ||
             string_value(o, "rtsp_listen", c->rtsp_listen, sizeof(c->rtsp_listen)) ||
-            string_value(o, "ice_address", c->ice_address, sizeof(c->ice_address)) ||
             string_value(o, "device", c->device, sizeof(c->device)) ||
             string_value(o, "ffmpeg", c->ffmpeg, sizeof(c->ffmpeg)) ||
             number_value(o, "width", &c->width, 16, 4096) ||
