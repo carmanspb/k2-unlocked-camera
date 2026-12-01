@@ -18,6 +18,7 @@
 #include "civetweb.h"
 #include "h264_cache.h"
 #include "ice_transport.h"
+#include "network.h"
 #include "rtsp_server.h"
 #include "service_config.h"
 #include "signaling.h"
@@ -123,8 +124,16 @@ static Viewer* reserve_peer(const struct mg_connection* ws) {
     }
   return NULL;
 }
-static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, size_t cap) {
+static int answer_peer(Viewer* v, const struct mg_connection* connection, const char* offer,
+                       size_t size, char* answer, size_t cap) {
   if (v->pc) return -1;
+  const char* remote = mg_get_request_info(connection)->remote_addr;
+  struct in_addr remote_address;
+  int loopback = inet_pton(AF_INET, remote, &remote_address) == 1 &&
+                 (ntohl(remote_address.s_addr) >> 24) == 127;
+  char addresses[K2_NETWORK_ADDRESSES][16];
+  int count = network_addresses(addresses, loopback);
+  if (count <= 0) return -1;
   PeerConfiguration config = {.video_codec = CODEC_H264,
                               .audio_codec = CODEC_NONE,
                               .datachannel = DATA_CHANNEL_NONE,
@@ -134,8 +143,10 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
   if (!v->pc) return -1;
   peer_connection_oniceconnectionstatechange(v->pc, state_changed);
   unsigned slot = (unsigned)(v - g.peers);
-  if (signaling_answer(v->pc, offer, size, g.config.ice_address, g.config.ice_port + slot,
-                       g.config.fps, answer, cap))
+  if (signaling_answer(v->pc, offer, size, addresses[0], g.config.ice_port + slot, g.config.fps,
+                       answer, cap))
+    return -1;
+  if (network_candidates(answer, cap, addresses, (unsigned)count, g.config.ice_port + slot))
     return -1;
   const char* video = strstr(answer, "m=video 9 ");
   if (video) {
@@ -156,18 +167,18 @@ static int answer_peer(Viewer* v, const char* offer, size_t size, char* answer, 
     if (!v->ice) return -1;
     k2_peer_external_transport(v->pc, v->ice, k2_ice_fd(v->ice), k2_ice_send, k2_ice_recv,
                                k2_ice_ready);
-    if (k2_ice_start(v->ice, &v->ice_config, g.config.ice_address, g.config.ice_port + slot, answer,
-                     offer))
+    if (k2_ice_start(v->ice, &v->ice_config, NULL, g.config.ice_port + slot, answer, offer))
       return -1;
     for (unsigned i = 0; i < v->early_count; i++)
       if (k2_ice_candidate(v->ice, v->early_candidates[i])) return -1;
     explicit_bzero(v->early_candidates, sizeof(v->early_candidates));
     v->early_count = 0;
     if (v->ice_config.relay_only) {
-      char* candidate = strstr(answer, "a=candidate:");
-      if (candidate) {
+      char* candidate;
+      while ((candidate = strstr(answer, "a=candidate:"))) {
         char* end = strstr(candidate, "\r\n");
-        if (end) memmove(candidate, end + 2, strlen(end + 2) + 1);
+        if (!end) return -1;
+        memmove(candidate, end + 2, strlen(end + 2) + 1);
       }
     }
     explicit_bzero(&v->ice_config, sizeof(v->ice_config));
@@ -350,7 +361,7 @@ static int request(struct mg_connection* c, void* data) {
     int status = 503;
     unsigned id = 0;
     if (v) {
-      if (!answer_peer(v, offer, (size_t)size, answer, K2_SDP_MAX + 1)) {
+      if (!answer_peer(v, c, offer, (size_t)size, answer, K2_SDP_MAX + 1)) {
         status = 201;
         id = v->id;
       } else {
@@ -521,7 +532,7 @@ static int websocket_data(struct mg_connection* c, int bits, char* bytes, size_t
     }
     pthread_mutex_lock(&g.mutex);
     Viewer* v = find_peer(s->id);
-    int success = v && answer_peer(v, value->valuestring, strlen(value->valuestring), answer,
+    int success = v && answer_peer(v, c, value->valuestring, strlen(value->valuestring), answer,
                                    K2_SDP_MAX + 1) == 0;
     if (!success && v) release_peer(v);
     pthread_mutex_unlock(&g.mutex);
@@ -604,11 +615,6 @@ int main(int argc, char** argv) {
   if (cfg > 0) return 0;
   if (cfg < 0) {
     fprintf(stderr, "Invalid camera configuration\n");
-    return 2;
-  }
-  struct in_addr address;
-  if (inet_pton(AF_INET, g.config.ice_address, &address) != 1 || address.s_addr == INADDR_ANY) {
-    fprintf(stderr, "Set ice_address to a reachable IPv4 address\n");
     return 2;
   }
   pthread_mutex_init(&g.mutex, NULL);

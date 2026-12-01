@@ -135,7 +135,7 @@
 +  udp_socket_close(&pc->agent.udp_sockets[0]);
 +  UdpSocket *udp = &pc->agent.udp_sockets[0];
 +  memset(&udp->bind_addr, 0, sizeof(udp->bind_addr));
-+  if (!addr_from_string(ip, &udp->bind_addr)) return NULL;
++  if (!addr_from_string("0.0.0.0", &udp->bind_addr)) return NULL;
 +  udp->bind_addr.sin.sin_family = AF_INET;
 +  addr_set_port(&udp->bind_addr, port);
 +  udp->fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
