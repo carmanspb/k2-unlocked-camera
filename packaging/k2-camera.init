@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+
+description="K2 Unlocked camera"
+
+# Optional overrides in /etc/conf.d/k2-camera. Keep paths space-free.
+: "${camera_cpu:=0}"
+: "${camera_binary:=/usr/lib/k2-unlocked/camera/k2-camera}"
+: "${camera_config:=/mnt/UDISK/.k2-unlocked/printer_data/config/printer/camera/camera.json}"
+
+command="/usr/bin/taskset"
+command_args="-c $camera_cpu $camera_binary -c $camera_config"
+command_user="camera:camera"
+# BusyBox syslog rotates the shared RAM-backed log.
+output_logger="/usr/bin/logger -t k2-camera"
+error_logger="$output_logger"
+umask="0027"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=3
+respawn_period=60
+retry="TERM/10/KILL/2"
+
+depend() {
+    need syslog k2-application-settings
+    after net
+}
+
+start_pre() {
+    if ! mountpoint -q /mnt/UDISK; then
+        eerror "Mount persistent storage at /mnt/UDISK before starting the camera."
+        return 1
+    fi
+    if [ ! -x "$command" ] || [ ! -x "$camera_binary" ] || [ ! -s "$camera_config" ]; then
+        eerror "Camera requires taskset, $camera_binary and $camera_config."
+        return 1
+    fi
+}
