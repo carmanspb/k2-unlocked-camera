@@ -25,7 +25,6 @@ jobs:
 
   build:
     needs: changes
-    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -34,26 +33,32 @@ jobs:
         target: [host, armv7]
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.build == 'true'
       - name: Install build tools
+        if: needs.changes.outputs.build == 'true'
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
       - name: Fetch pinned dependencies
+        if: needs.changes.outputs.build == 'true'
         run: tools/bootstrap.sh
       - name: Configure
+        if: needs.changes.outputs.build == 'true'
         run: cmake --preset ${{ matrix.target }}
       - name: Build
+        if: needs.changes.outputs.build == 'true'
         run: cmake --build --preset ${{ matrix.target }} --parallel 2
       - name: Host checks
-        if: matrix.target == 'host'
+        if: needs.changes.outputs.build == 'true' && matrix.target == 'host'
         run: |
           ctest --preset host
           clang-format --dry-run --Werror src/*.c src/*.h src/prototype/*.c src/prototype/*.h tests/*.c
       - name: Set up browser test runtime
-        if: matrix.target == 'host'
+        if: needs.changes.outputs.build == 'true' && matrix.target == 'host'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Generated-video service checks
-        if: matrix.target == 'host'
+        if: needs.changes.outputs.build == 'true' && matrix.target == 'host'
         run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
       - name: Check dependency checkout is unchanged
+        if: needs.changes.outputs.build == 'true'
         run: git submodule foreach --recursive 'test -z "$(git status --porcelain)"'
