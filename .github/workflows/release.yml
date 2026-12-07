@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Reviewed release tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
+      - name: Fetch pinned dependencies
+        run: tools/bootstrap.sh
+      - run: cmake --preset armv7
+      - run: cmake --build --preset armv7 --parallel 2
+      - name: Assemble camera payload
+        run: |
+          readelf -h build/armv7/k2-camera | grep -E 'Machine:.*ARM'
+          mkdir -p payload/runtime payload/licenses release-assets
+          install -m 755 build/armv7/k2-camera payload/runtime/k2-camera
+          cp packaging/k2-camera.init payload/
+          cp LICENSE THIRD_PARTY_NOTICES.md payload/licenses/
+          cp -r licenses/. payload/licenses/
+          tar -C payload -czf release-assets/k2-unlocked-camera.tar.gz .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: component-release
+          path: release-assets
+
+  publish:
+    needs: package
+    permissions:
+      contents: write
+    uses: carmanspb/k2-unlocked-package-feed/.github/workflows/publish-component-release.yml@main
+    with:
+      version: ${{ inputs.version }}
+      base-branch: main
+      architecture: armv7
