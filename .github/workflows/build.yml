@@ -39,8 +39,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CCACHE_DIR: ${{ runner.temp }}/camera-ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
       CMAKE_C_COMPILER_LAUNCHER: ccache
     strategy:
@@ -53,11 +51,16 @@ jobs:
       - name: Install build tools
         if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake ccache gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
+      - name: Configure compiler cache paths
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        run: |
+          echo "CCACHE_DIR=$RUNNER_TEMP/camera-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
       - name: Restore compiled object cache
         if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.CCACHE_DIR }}
+          path: ${{ runner.temp }}/camera-ccache
           key: camera-ccache-${{ runner.os }}-${{ matrix.target }}-${{ github.sha }}
           restore-keys: camera-ccache-${{ runner.os }}-${{ matrix.target }}-
       - name: Fetch pinned dependencies
