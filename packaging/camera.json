@@ -1,0 +1,11 @@
+{
+  "listen": "127.0.0.1:1984",
+  "rtsp_listen": "",
+  "ice_port": 8555,
+  "device": "/dev/video2",
+  "width": 1920,
+  "height": 1080,
+  "fps": 15,
+  "max_viewers": 4,
+  "ffmpeg": "/usr/bin/ffmpeg"
+}
