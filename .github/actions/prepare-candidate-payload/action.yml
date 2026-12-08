@@ -38,7 +38,7 @@ runs:
       readelf -h build/armv7/k2-camera | grep -E 'Machine:.*ARM'
       mkdir -p payload/runtime payload/licenses release-assets
       install -m 755 build/armv7/k2-camera payload/runtime/k2-camera
-      cp packaging/k2-camera.init payload/
+      cp packaging/k2-camera.init packaging/camera.json payload/
       cp LICENSE THIRD_PARTY_NOTICES.md payload/licenses/
       cp -r licenses/. payload/licenses/
       : "${SOURCE_DATE_EPOCH:?Expected the selected source timestamp}"
