@@ -1,9 +1,10 @@
-# K2 Unlocked Camera
+
+![K2 Unlocked](https://raw.githubusercontent.com/carmanspb/k2-unlocked/main/assets/banner.png)
+
+<h1 align="center"> K2 Unlocked • Camera </h1>
 
 Native camera capture and streaming for the Creality K2 family: K2, K2 Pro and K2 Plus. This is a supporting component of [K2 Unlocked](https://github.com/carmanspb/k2-unlocked).
-
 The service shares one camera-provided H.264 source across up to four viewers. It serves Fluidd and Mainsail directly, exposes a signaling API for the Creality Bridge, and produces fresh JPEG snapshots on request. Live video uses native H.264 passthrough without software encoding. Defaults are **1920 × 1080 at 15 FPS**.
-
 The camera service owns capture, ICE, DTLS-SRTP and media delivery. The Creality Bridge owns Creality signaling and cloud authorization. Firmware packaging and startup belong to K2 Unlocked.
 
 ## Build and run
@@ -52,6 +53,12 @@ Use the service host's address instead of `localhost` from another device.
 | `local/` | Ignored local configuration and test output |
 
 Binaries are built from source during release preparation. Build trees, local configuration, logs and release staging directories stay out of Git.
+
+## Affiliation
+K2 Unlocked  is an independent open-source project for Creality K2 printers.
+Creality has no affiliation with K2 Unlocked and does not endorse it.
+K2 Unlocked does not bundle proprietary Creality code, scripts, or binaries.
+The printer's controllers and MCUs continue to run the Creality firmware already installed on them.
 
 ## Credits and license
 
