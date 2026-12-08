@@ -1,37 +1,87 @@
 name: Native camera checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: camera-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
+  changes:
+    name: Check build inputs
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify changes requiring native checks
+        id: changes
+        uses: carmanspb/k2-unlocked-package-feed/.github/actions/build-changes@4cba0c3eb6f35ab5204b80be6c57fed6b1826bc0
+        with:
+          ignored-paths: |
+            .github/workflows/*
+            .github/rulesets/*
+            .github/actions/prepare-candidate-payload/*
+            .github/ISSUE_TEMPLATE/*
+            .github/CODEOWNERS
+            .github/pull_request_template.md
+            release-metadata.json
+
   build:
+    needs: changes
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/camera-ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
     strategy:
       fail-fast: false
       matrix:
         target: [host, armv7]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake ccache gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
+      - name: Restore compiled object cache
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: camera-ccache-${{ runner.os }}-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: camera-ccache-${{ runner.os }}-${{ matrix.target }}-
       - name: Fetch pinned dependencies
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: tools/bootstrap.sh
       - name: Configure
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: cmake --preset ${{ matrix.target }}
       - name: Build
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: cmake --build --preset ${{ matrix.target }} --parallel 2
       - name: Host checks
-        if: matrix.target == 'host'
+        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
         run: |
           ctest --preset host
           clang-format --dry-run --Werror src/*.c src/*.h src/prototype/*.c src/prototype/*.h tests/*.c
       - name: Set up browser test runtime
-        if: matrix.target == 'host'
-        uses: actions/setup-node@v4
+        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Generated-video service checks
-        if: matrix.target == 'host'
+        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
         run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
       - name: Check dependency checkout is unchanged
+        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: git submodule foreach --recursive 'test -z "$(git status --porcelain)"'
