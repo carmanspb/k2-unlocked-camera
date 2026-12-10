@@ -97,7 +97,8 @@ static int test_cache(void) {
 static int test_config(void) {
   ServiceConfig c;
   char* args[] = {"camera"};
-  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920);
+  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 &&
+        !strcmp(c.device, "/dev/video0"));
   char path[] = "/tmp/k2-camera-config-XXXXXX";
   int fd = mkstemp(path);
   CHECK(fd >= 0);

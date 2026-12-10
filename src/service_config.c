@@ -29,7 +29,7 @@ static int number_value(const cJSON* o, const char* key, unsigned* out, unsigned
 int config_load(ServiceConfig* c, int argc, char** argv) {
   *c = (ServiceConfig){.listen = "0.0.0.0:1984",
                        .rtsp_listen = "127.0.0.1:8554",
-                       .device = "/dev/video2",
+                       .device = "/dev/video0",
                        .ffmpeg = "ffmpeg",
                        .width = 1920,
                        .height = 1080,

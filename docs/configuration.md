@@ -11,7 +11,7 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 | `listen` | String, `0.0.0.0:1984` | HTTP/WebSocket listener. The wildcard default accepts connections on current IPv4 interfaces, including after an address change. |
 | `rtsp_listen` | String, `127.0.0.1:8554` | RTSP listener. An empty string disables RTSP. |
 | `ice_port` | Integer, `8555` | First of four WebRTC UDP ports; range 1024–65531. The default range is 8555–8558. |
-| `device` | String, `/dev/video2` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
+| `device` | String, `/dev/video0` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
 | `height` | Integer, `1080` | Requested height in pixels; 16–4096. |
 | `fps` | Integer, `15` | Requested frames per second; 1–60. |
