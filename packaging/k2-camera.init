@@ -5,7 +5,7 @@ description="K2 Unlocked camera"
 # Optional overrides in /etc/conf.d/k2-camera. Keep paths space-free.
 : "${camera_cpu:=0}"
 : "${camera_binary:=/usr/lib/k2-unlocked/camera/k2-camera}"
-: "${camera_config:=/mnt/UDISK/.k2-unlocked/printer_data/config/printer/camera/camera.json}"
+: "${camera_config:=/mnt/UDISK/.k2-unlocked/printer_data/config/camera/camera.json}"
 
 command="/usr/bin/taskset"
 command_args="-c $camera_cpu $camera_binary -c $camera_config"

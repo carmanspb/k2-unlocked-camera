@@ -2,7 +2,7 @@
   "listen": "127.0.0.1:1984",
   "rtsp_listen": "127.0.0.1:8554",
   "ice_port": 8555,
-  "device": "/dev/video2",
+  "device": "/dev/k2-chamber-camera",
   "width": 1920,
   "height": 1080,
   "fps": 15,

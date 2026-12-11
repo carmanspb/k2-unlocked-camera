@@ -11,12 +11,21 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 | `listen` | String, `0.0.0.0:1984` | HTTP/WebSocket listener. The wildcard default accepts connections on current IPv4 interfaces, including after an address change. |
 | `rtsp_listen` | String, `127.0.0.1:8554` | RTSP listener. An empty string disables RTSP. |
 | `ice_port` | Integer, `8555` | First of four WebRTC UDP ports; range 1024–65531. The default range is 8555–8558. |
-| `device` | String, `/dev/video2` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
+| `device` | String, `/dev/video0` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
+
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
 | `height` | Integer, `1080` | Requested height in pixels; 16–4096. |
 | `fps` | Integer, `15` | Requested frames per second; 1–60. |
 | `max_viewers` | Integer, `4` | Shared limit, 1–4, for reserved WebRTC sessions and playing RTSP consumers. |
 | `ffmpeg` | String, `ffmpeg` | Snapshot decoder executable, resolved through PATH or an explicit path. |
+
+The K2 Unlocked package config and examples use `/dev/k2-chamber-camera`. The
+Alpine image creates this link for the CREALITY CAM USB capture node, so its
+`/dev/videoN` number can change without editing `camera.json`. The built-in
+default remains `/dev/video0` for standalone service use. Existing installed
+camera configs retain their chosen device path; change their `device` field
+after installing the matching Platform image. To roll back to an older image,
+restore the previously working `/dev/videoN` path.
 
 `listen` and `rtsp_listen` accept at most 79 bytes, `device` 511 and `ffmpeg` 255. Strings cannot contain CR or LF. Numeric settings must be integers; booleans are not accepted as numbers.
 
