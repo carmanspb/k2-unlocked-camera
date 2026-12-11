@@ -15,6 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.changes.outputs.build }}
+      arm: ${{ steps.arm.outputs.build }}
+    env:
+      NON_BUILD_PATHS: |
+        .github/workflows/*
+        .github/rulesets/*
+        .github/actions/prepare-candidate-payload/*
+        .github/ISSUE_TEMPLATE/*
+        .github/CODEOWNERS
+        .github/pull_request_template.md
+        release-metadata.json
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -24,14 +34,15 @@ jobs:
         id: changes
         uses: carmanspb/k2-unlocked-package-feed/.github/actions/build-changes@4cba0c3eb6f35ab5204b80be6c57fed6b1826bc0
         with:
+          ignored-paths: ${{ env.NON_BUILD_PATHS }}
+      - name: Identify changes requiring ARM compilation
+        id: arm
+        uses: carmanspb/k2-unlocked-package-feed/.github/actions/build-changes@4cba0c3eb6f35ab5204b80be6c57fed6b1826bc0
+        with:
           ignored-paths: |
-            .github/workflows/*
-            .github/rulesets/*
-            .github/actions/prepare-candidate-payload/*
-            .github/ISSUE_TEMPLATE/*
-            .github/CODEOWNERS
-            .github/pull_request_template.md
-            release-metadata.json
+            ${{ env.NON_BUILD_PATHS }}
+            examples/camera*.json
+            packaging/camera.json
 
   build:
     needs: changes
@@ -41,50 +52,70 @@ jobs:
     env:
       CCACHE_COMPILERCHECK: content
       CMAKE_C_COMPILER_LAUNCHER: ccache
+      NATIVE_CHECKS_NEEDED: ${{ needs.changes.result != 'success' || (matrix.target == 'host' && needs.changes.outputs.build == 'true') || (matrix.target == 'armv7' && needs.changes.outputs.arm == 'true') }}
     strategy:
       fail-fast: false
       matrix:
         target: [host, armv7]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
       - name: Install build tools
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake ccache gcc-arm-linux-gnueabihf clang-format libssl-dev ffmpeg python3-jinja2 python3-jsonschema
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          packages=(build-essential cmake ccache python3-jinja2 python3-jsonschema)
+          if [[ "$TARGET" == host ]]; then
+            packages+=(clang-format libssl-dev ffmpeg)
+          else
+            packages+=(gcc-arm-linux-gnueabihf libc6-dev-armhf-cross)
+          fi
+
+          missing=()
+          for package in "${packages[@]}"; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
       - name: Configure compiler cache paths
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: |
           echo "CCACHE_DIR=$RUNNER_TEMP/camera-ccache" >> "$GITHUB_ENV"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
       - name: Restore compiled object cache
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/camera-ccache
           key: camera-ccache-${{ runner.os }}-${{ matrix.target }}-${{ github.sha }}
           restore-keys: camera-ccache-${{ runner.os }}-${{ matrix.target }}-
       - name: Fetch pinned dependencies
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: tools/bootstrap.sh
       - name: Configure
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: cmake --preset ${{ matrix.target }}
       - name: Build
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: cmake --build --preset ${{ matrix.target }} --parallel 2
       - name: Host checks
-        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         run: |
           ctest --preset host
           clang-format --dry-run --Werror src/*.c src/*.h src/prototype/*.c src/prototype/*.h tests/*.c
       - name: Set up browser test runtime
-        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Generated-video service checks
-        if: (needs.changes.result != 'success' || needs.changes.outputs.build == 'true') && matrix.target == 'host'
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
       - name: Check dependency checkout is unchanged
-        if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
+        if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: git submodule foreach --recursive 'test -z "$(git status --porcelain)"'
