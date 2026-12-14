@@ -192,6 +192,14 @@ if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
 endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SNAPSHOT_AV REQUIRED IMPORTED_TARGET libavcodec libavutil)
+  find_package(JPEG REQUIRED)
+  add_executable(k2-camera-snapshot src/snapshot_helper.c)
+  target_compile_options(k2-camera-snapshot PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(k2-camera-snapshot PRIVATE PkgConfig::SNAPSHOT_AV JPEG::JPEG)
+  add_test(NAME snapshot-helper COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/snapshot_helper_test.py" $<TARGET_FILE:k2-camera-snapshot>)
   add_library(address-fixture MODULE tests/address_fixture.c)
   target_compile_options(address-fixture PRIVATE -Wall -Wextra -Werror)
   add_test(NAME network-refresh COMMAND "${Python3_EXECUTABLE}"

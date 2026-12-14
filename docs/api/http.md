@@ -52,7 +52,7 @@ A viewer count above zero does not prove ICE, DTLS or decoding completed. The so
 
 ## Snapshot
 
-Each request waits for a newly captured frame and decodes the required H.264 group. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
+Each request waits for a newly captured frame and decodes the required H.264 group. The native helper converts the decoded YUV planes directly to JPEG, with FFmpeg as a fallback. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
 
 `503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve one of the four viewer slots.
 
