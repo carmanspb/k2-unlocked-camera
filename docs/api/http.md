@@ -11,7 +11,7 @@ See the [API overview](README.md) for origin, stream selection and ownership. HT
 | `GET /api/status` | `200 application/json` | Build, configured profile and current capture/viewer counters. |
 | `GET /api/streams` | `200 application/json` | Source and consumer counts grouped by stream. |
 | `GET /api/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh snapshot. |
-| `GET /api/ai/frame.jpeg?src=chamber` | `200 image/jpeg` | Recent full-frame snapshot resized to 640×360 for AI consumers. |
+| `GET /api/ai/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh full-frame snapshot resized to 640×360 for AI consumers. |
 | `POST /api/webrtc?src=chamber` | `201 application/sdp` | SDP answer and session `Location`. |
 | `DELETE /api/webrtc/<id>` | `204` | Release an HTTP-created session. |
 | `OPTIONS <path>` | `204` | CORS preflight response. |
@@ -53,9 +53,9 @@ A viewer count above zero does not prove ICE, DTLS or decoding completed. The so
 
 ## Snapshot
 
-Each request waits for a newly captured frame and decodes the required H.264 group. The native helper converts the decoded YUV planes directly to JPEG, with FFmpeg as a fallback. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
+Each request waits for a newly captured frame and decodes the required H.264 group. The hardware helper uses the Cedrus decoder and encodes only the last decoded frame when the platform media runtime is available. The native software helper and then FFmpeg provide fallbacks. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
 
-The AI route uses the same worker limit but selects the latest H.264 keyframe, up to three seconds old, instead of waiting for a newly captured P-frame. This cuts decoding work at the cost of frame age. It averages decoded YUV samples into 640×360 before JPEG encoding, with no crop or RGB conversion. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360. The `X-Camera-Frame-Age-Ms` response header reports the keyframe age when selected. If no recent keyframe is available within ten seconds, the request returns `503`. The full-resolution route retains its existing fresh-frame behavior.
+The AI route waits for a newly captured frame, like the full-resolution route. It resizes the decoded full view to 640×360 before JPEG encoding, with no crop. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360.
 
 `503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve one of the four viewer slots.
 

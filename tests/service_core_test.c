@@ -86,12 +86,11 @@ static int test_cache(void) {
   h264_cache_push(&cache, header, sizeof(header));
   h264_cache_push(&cache, idr, sizeof(idr));
   CHECK(cache.frames == 1 && cache.size == sizeof(header) + sizeof(idr));
-  CHECK(cache.key_size == cache.size && cache.key_ms);
   CHECK(h264_has(cache.data, cache.size, 7) && h264_has(cache.data, cache.size, 8));
   h264_cache_push(&cache, predicted, sizeof(predicted));
-  CHECK(cache.frames == 2 && cache.key_size == sizeof(header) + sizeof(idr));
+  CHECK(cache.frames == 2);
   h264_cache_clear(&cache);
-  CHECK(cache.frames == 0 && cache.size == 0 && cache.key_size == 0 && cache.key_ms == 0);
+  CHECK(cache.frames == 0 && cache.size == 0);
   free(cache.data);
   return 0;
 }

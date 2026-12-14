@@ -109,7 +109,6 @@ def main():
                 with request("api/ai/frame.jpeg?src=chamber") as response:
                     image = response.read()
                     assert response.headers["Content-Type"] == "image/jpeg"
-                    assert 0 <= int(response.headers["X-Camera-Frame-Age-Ms"]) <= 3000
                     dimensions = subprocess.run([
                         "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
                         "stream=width,height", "-of", "csv=p=0", "pipe:0"

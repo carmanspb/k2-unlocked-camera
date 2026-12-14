@@ -67,7 +67,7 @@ jobs:
         run: |
           packages=(build-essential cmake ccache python3-jinja2 python3-jsonschema)
           if [[ "$TARGET" == host ]]; then
-            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev pkg-config)
+            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav pkg-config)
           else
             packages+=(gcc-arm-linux-gnueabihf libc6-dev-armhf-cross)
           fi
@@ -120,6 +120,12 @@ jobs:
         if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         env:
           K2_CAMERA_SNAPSHOT_HELPER: ${{ github.workspace }}/build/host/k2-camera-snapshot
+        run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
+      - name: Accelerated JPEG service checks
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
+        env:
+          K2_CAMERA_SNAPSHOT_HW_HELPER: ${{ github.workspace }}/build/host/k2-camera-snapshot-hw
+          K2_CAMERA_GST_DECODER: avdec_h264
         run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
       - name: Check dependency checkout is unchanged
         if: env.NATIVE_CHECKS_NEEDED == 'true'

@@ -6,8 +6,6 @@ typedef struct {
   uint8_t* data;
   size_t size;
   unsigned frames;
-  size_t key_size;
-  uint64_t key_ms;
   uint8_t sps[2048], pps[2048];
   size_t sps_size, pps_size;
 } H264Cache;

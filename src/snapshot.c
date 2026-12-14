@@ -112,6 +112,10 @@ static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, 
 
 int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned frames, int ai,
                   uint8_t** jpeg, size_t* jpeg_size) {
+  const char* hardware = getenv("K2_CAMERA_SNAPSHOT_HW_HELPER");
+  if (hardware && *hardware && access(hardware, X_OK) == 0 &&
+      snapshot_jpeg_exec(hardware, 1, h264, size, frames, ai, jpeg, jpeg_size) == 0)
+    return 0;
   const char* helper = getenv("K2_CAMERA_SNAPSHOT_HELPER");
   if (helper && *helper && access(helper, X_OK) == 0 &&
       snapshot_jpeg_exec(helper, 1, h264, size, frames, ai, jpeg, jpeg_size) == 0)

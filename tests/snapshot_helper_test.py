@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
         ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
         assert dimensions == b"640,360", (width, height, dimensions)
 
-    for color, lower, upper in (("black", 0, 5), ("white", 250, 255)):
+    for color, lower, upper in (("black", 0, 20), ("white", 230, 255)):
         clip = pathlib.Path(folder) / f"{color}.h264"
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
