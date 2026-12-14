@@ -33,6 +33,20 @@ runs:
       cmake --preset armv7
       cmake --build --preset armv7 --parallel 2
     shell: bash
+  - name: Enable ARM container execution
+    uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+  - name: Build Alpine ARMv7 snapshot helper
+    run: |
+      mkdir -p payload/runtime
+      docker run --rm --platform linux/arm/v7 \
+        -v "$PWD:/src:ro" -v "$PWD/payload/runtime:/out" \
+        alpine:3.25 sh -eu -c '
+          apk add --no-cache build-base ffmpeg-dev libjpeg-turbo-dev pkgconf
+          cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot \
+            /src/src/snapshot_helper.c $(pkg-config --cflags --libs libavcodec libavutil libjpeg)
+        '
+      readelf -h payload/runtime/k2-camera-snapshot | grep -E 'Machine:.*ARM'
+    shell: bash
   - name: Assemble camera payload
     run: |
       readelf -h build/armv7/k2-camera | grep -E 'Machine:.*ARM'

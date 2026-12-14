@@ -15,9 +15,11 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
 | `height` | Integer, `1080` | Requested height in pixels; 16–4096. |
-| `fps` | Integer, `15` | Requested frames per second; 1–60. |
+| `fps` | Integer, `15` | Requested frames per second; 1–30. |
 | `max_viewers` | Integer, `4` | Shared limit, 1–4, for reserved WebRTC sessions and playing RTSP consumers. |
-| `ffmpeg` | String, `ffmpeg` | Snapshot decoder executable, resolved through PATH or an explicit path. |
+| `ffmpeg` | String, `ffmpeg` | Fallback snapshot decoder executable, resolved through PATH or an explicit path. |
+
+The packaged service uses `/usr/lib/k2-unlocked/camera/k2-camera-snapshot` for JPEG conversion. If that helper is unavailable or fails, it uses the configured `ffmpeg` executable. Both paths return a fresh JPEG from the same H.264 capture source.
 
 The K2 Unlocked package config and examples use `/dev/k2-chamber-camera`. The
 Alpine image creates this link for the CREALITY CAM USB capture node, so its

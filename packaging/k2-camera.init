@@ -6,6 +6,8 @@ description="K2 Unlocked camera"
 : "${camera_cpu:=0}"
 : "${camera_binary:=/usr/lib/k2-unlocked/camera/k2-camera}"
 : "${camera_config:=/mnt/UDISK/.k2-unlocked/printer_data/config/camera/camera.json}"
+: "${camera_snapshot_helper:=/usr/lib/k2-unlocked/camera/k2-camera-snapshot}"
+export K2_CAMERA_SNAPSHOT_HELPER="$camera_snapshot_helper"
 
 command="/usr/bin/taskset"
 command_args="-c $camera_cpu $camera_binary -c $camera_config"
