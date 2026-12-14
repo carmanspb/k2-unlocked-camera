@@ -21,7 +21,7 @@ These URLs assume the client and service run on the same host. From another devi
 
 In Fluidd or Mainsail, select **WebRTC (go2rtc)** and use the stream and snapshot URLs above. Those clients negotiate through `/api/ws?src=chamber`. Camera entries belong to Moonraker/interface configuration; this service does not modify them.
 
-The service exposes one stream, `chamber`. One capture and encoded source serve all viewers. Snapshots wait for a fresh captured frame and decode its H.264 group on request, with two bounded workers outside the live transport loop. The snapshot helper decodes H.264 with libavcodec and passes YUV planes directly to libjpeg-turbo; the service falls back to the FFmpeg executable if the helper is unavailable or fails. They are suitable for layer-triggered timelapses; JPEG output is not reused between requests.
+The service exposes one stream, `chamber`. One capture and encoded source serve all viewers. Snapshots wait for a fresh captured frame and decode its H.264 group on request, with two bounded workers outside the live transport loop. The snapshot helper decodes H.264 with libavcodec, expands limited-range YUV when needed, and feeds YUV planes to libjpeg-turbo without RGB conversion. The service falls back to the FFmpeg executable if the helper is unavailable or fails. Snapshots are suitable for layer-triggered timelapses; JPEG output is not reused between requests.
 
 The Creality Bridge uses the [WebSocket session API](api/websocket.md), while the camera service sends the media. Direct interface viewers work independently of the bridge. RTSP remains available for other consumers.
 

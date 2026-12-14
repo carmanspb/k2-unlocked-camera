@@ -9,6 +9,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #define H264_MAX (2 * 1024 * 1024)
+static uint8_t expand_sample(uint8_t sample, int offset, int range) {
+  int value = ((int)sample - offset) * 255 + range / 2;
+  if (value <= 0) return 0;
+  value /= range;
+  return value >= 255 ? 255 : (uint8_t)value;
+}
+
+static void expand_row(uint8_t* output, const uint8_t* input, int width, int stride, int offset,
+                       int range) {
+  for (int x = 0; x < width; x++) output[x] = expand_sample(input[x], offset, range);
+  for (int x = width; x < stride; x++) output[x] = output[width - 1];
+}
+
 static int drain(AVCodecContext* dec, AVFrame* frame, AVFrame* newest, int* count) {
   for (;;) {
     int rc = avcodec_receive_frame(dec, frame);
@@ -86,6 +99,15 @@ int main(int argc, char** argv) {
   jpeg_set_defaults(&jpeg);
   jpeg.raw_data_in = TRUE;
   jpeg_set_quality(&jpeg, 80, TRUE);
+  int limited =
+      newest->color_range == AVCOL_RANGE_MPEG ||
+      (newest->color_range == AVCOL_RANGE_UNSPECIFIED && newest->format == AV_PIX_FMT_YUV420P);
+  int chroma_width = (newest->width + 1) / 2;
+  int ystride = (newest->width + 15) & ~15;
+  int cstride = (chroma_width + 7) & ~7;
+  size_t scratch_size = (size_t)ystride * 16 + (size_t)cstride * 16;
+  uint8_t* scratch = limited ? malloc(scratch_size) : NULL;
+  if (limited && !scratch) return 2;
   jpeg_start_compress(&jpeg, TRUE);
   while (jpeg.next_scanline < jpeg.image_height) {
     JSAMPROW yrows[16], urows[8], vrows[8];
@@ -94,16 +116,30 @@ int main(int argc, char** argv) {
       int row = (int)jpeg.next_scanline + i;
       if (row >= newest->height) row = newest->height - 1;
       yrows[i] = newest->data[0] + row * newest->linesize[0];
+      if (limited) {
+        uint8_t* output = scratch + (size_t)i * ystride;
+        expand_row(output, yrows[i], newest->width, ystride, 16, 219);
+        yrows[i] = output;
+      }
     }
     for (int i = 0; i < 8; i++) {
       int row = (int)jpeg.next_scanline / 2 + i;
       if (row >= (newest->height + 1) / 2) row = (newest->height + 1) / 2 - 1;
       urows[i] = newest->data[1] + row * newest->linesize[1];
       vrows[i] = newest->data[2] + row * newest->linesize[2];
+      if (limited) {
+        uint8_t* u = scratch + (size_t)ystride * 16 + (size_t)i * cstride;
+        uint8_t* v = scratch + (size_t)ystride * 16 + (size_t)cstride * 8 + (size_t)i * cstride;
+        expand_row(u, urows[i], chroma_width, cstride, 16, 224);
+        expand_row(v, vrows[i], chroma_width, cstride, 16, 224);
+        urows[i] = u;
+        vrows[i] = v;
+      }
     }
     if (jpeg_write_raw_data(&jpeg, planes, 16) != 16) return 2;
   }
   jpeg_finish_compress(&jpeg);
+  free(scratch);
   if (result_size < 4 || result_size > H264_MAX || result[0] != 0xff || result[1] != 0xd8 ||
       fwrite(result, 1, result_size, stdout) != result_size)
     return 2;
