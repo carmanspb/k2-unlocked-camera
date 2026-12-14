@@ -67,7 +67,7 @@ jobs:
         run: |
           packages=(build-essential cmake ccache python3-jinja2 python3-jsonschema)
           if [[ "$TARGET" == host ]]; then
-            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav pkg-config)
+            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav pkg-config)
           else
             packages+=(gcc-arm-linux-gnueabihf libc6-dev-armhf-cross)
           fi
