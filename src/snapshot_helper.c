@@ -8,7 +8,10 @@
 #include <libavutil/pixfmt.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #define H264_MAX (2 * 1024 * 1024)
+#define AI_WIDTH 640
+#define AI_HEIGHT 360
 static uint8_t expand_sample(uint8_t sample, int offset, int range) {
   int value = ((int)sample - offset) * 255 + range / 2;
   if (value <= 0) return 0;
@@ -20,6 +23,27 @@ static void expand_row(uint8_t* output, const uint8_t* input, int width, int str
                        int range) {
   for (int x = 0; x < width; x++) output[x] = expand_sample(input[x], offset, range);
   for (int x = width; x < stride; x++) output[x] = output[width - 1];
+}
+
+static void downscale_row(uint8_t* output, const uint8_t* input, int input_stride, int input_width,
+                          int input_height, int output_width, int output_height, int output_row,
+                          int output_stride, int limited, int offset, int range) {
+  int y0 = (int)((int64_t)output_row * input_height / output_height);
+  int y1 = (int)((int64_t)(output_row + 1) * input_height / output_height);
+  if (y0 >= input_height) y0 = input_height - 1;
+  if (y1 <= y0) y1 = y0 + 1;
+  for (int x = 0; x < output_width; x++) {
+    int x0 = (int)((int64_t)x * input_width / output_width);
+    int x1 = (int)((int64_t)(x + 1) * input_width / output_width);
+    if (x0 >= input_width) x0 = input_width - 1;
+    if (x1 <= x0) x1 = x0 + 1;
+    int sum = 0;
+    for (int y = y0; y < y1; y++)
+      for (int sx = x0; sx < x1; sx++) sum += input[y * input_stride + sx];
+    uint8_t sample = (uint8_t)((sum + (y1 - y0) * (x1 - x0) / 2) / ((y1 - y0) * (x1 - x0)));
+    output[x] = limited ? expand_sample(sample, offset, range) : sample;
+  }
+  for (int x = output_width; x < output_stride; x++) output[x] = output[output_width - 1];
 }
 
 static int drain(AVCodecContext* dec, AVFrame* frame, AVFrame* newest, int* count) {
@@ -44,7 +68,8 @@ static int submit(AVCodecContext* dec, AVFrame* frame, AVFrame* newest, uint8_t*
   return rc < 0 ? -1 : drain(dec, frame, newest, count);
 }
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  if (argc != 2 && (argc != 3 || strcmp(argv[2], "ai"))) return 2;
+  int ai = argc == 3;
   char* end = NULL;
   unsigned long expected = strtoul(argv[1], &end, 10);
   if (!*argv[1] || *end || !expected || expected > 600) return 2;
@@ -92,8 +117,10 @@ int main(int argc, char** argv) {
   unsigned char* result = NULL;
   unsigned long result_size = 0;
   jpeg_mem_dest(&jpeg, &result, &result_size);
-  jpeg.image_width = newest->width;
-  jpeg.image_height = newest->height;
+  int output_width = ai ? AI_WIDTH : newest->width;
+  int output_height = ai ? AI_HEIGHT : newest->height;
+  jpeg.image_width = output_width;
+  jpeg.image_height = output_height;
   jpeg.input_components = 3;
   jpeg.in_color_space = JCS_YCbCr;
   jpeg_set_defaults(&jpeg);
@@ -102,38 +129,58 @@ int main(int argc, char** argv) {
   int limited =
       newest->color_range == AVCOL_RANGE_MPEG ||
       (newest->color_range == AVCOL_RANGE_UNSPECIFIED && newest->format == AV_PIX_FMT_YUV420P);
-  int chroma_width = (newest->width + 1) / 2;
-  int ystride = (newest->width + 15) & ~15;
+  int chroma_width = (output_width + 1) / 2;
+  int ystride = (output_width + 15) & ~15;
   int cstride = (chroma_width + 7) & ~7;
   size_t scratch_size = (size_t)ystride * 16 + (size_t)cstride * 16;
-  uint8_t* scratch = limited ? malloc(scratch_size) : NULL;
-  if (limited && !scratch) return 2;
+  uint8_t* scratch = (limited || ai) ? malloc(scratch_size) : NULL;
+  if ((limited || ai) && !scratch) return 2;
   jpeg_start_compress(&jpeg, TRUE);
   while (jpeg.next_scanline < jpeg.image_height) {
     JSAMPROW yrows[16], urows[8], vrows[8];
     JSAMPARRAY planes[3] = {yrows, urows, vrows};
     for (int i = 0; i < 16; i++) {
       int row = (int)jpeg.next_scanline + i;
-      if (row >= newest->height) row = newest->height - 1;
-      yrows[i] = newest->data[0] + row * newest->linesize[0];
-      if (limited) {
+      if (row >= output_height) row = output_height - 1;
+      if (ai) {
         uint8_t* output = scratch + (size_t)i * ystride;
-        expand_row(output, yrows[i], newest->width, ystride, 16, 219);
+        downscale_row(output, newest->data[0], newest->linesize[0], newest->width, newest->height,
+                      output_width, output_height, row, ystride, limited, 16, 219);
         yrows[i] = output;
-      }
+      } else if (limited) {
+        uint8_t* output = scratch + (size_t)i * ystride;
+        yrows[i] = newest->data[0] + row * newest->linesize[0];
+        expand_row(output, yrows[i], output_width, ystride, 16, 219);
+        yrows[i] = output;
+      } else
+        yrows[i] = newest->data[0] + row * newest->linesize[0];
     }
     for (int i = 0; i < 8; i++) {
       int row = (int)jpeg.next_scanline / 2 + i;
-      if (row >= (newest->height + 1) / 2) row = (newest->height + 1) / 2 - 1;
-      urows[i] = newest->data[1] + row * newest->linesize[1];
-      vrows[i] = newest->data[2] + row * newest->linesize[2];
-      if (limited) {
+      if (row >= (output_height + 1) / 2) row = (output_height + 1) / 2 - 1;
+      if (ai) {
         uint8_t* u = scratch + (size_t)ystride * 16 + (size_t)i * cstride;
         uint8_t* v = scratch + (size_t)ystride * 16 + (size_t)cstride * 8 + (size_t)i * cstride;
+        downscale_row(u, newest->data[1], newest->linesize[1], (newest->width + 1) / 2,
+                      (newest->height + 1) / 2, chroma_width, (output_height + 1) / 2, row, cstride,
+                      limited, 16, 224);
+        downscale_row(v, newest->data[2], newest->linesize[2], (newest->width + 1) / 2,
+                      (newest->height + 1) / 2, chroma_width, (output_height + 1) / 2, row, cstride,
+                      limited, 16, 224);
+        urows[i] = u;
+        vrows[i] = v;
+      } else if (limited) {
+        uint8_t* u = scratch + (size_t)ystride * 16 + (size_t)i * cstride;
+        uint8_t* v = scratch + (size_t)ystride * 16 + (size_t)cstride * 8 + (size_t)i * cstride;
+        urows[i] = newest->data[1] + row * newest->linesize[1];
+        vrows[i] = newest->data[2] + row * newest->linesize[2];
         expand_row(u, urows[i], chroma_width, cstride, 16, 224);
         expand_row(v, vrows[i], chroma_width, cstride, 16, 224);
         urows[i] = u;
         vrows[i] = v;
+      } else {
+        urows[i] = newest->data[1] + row * newest->linesize[1];
+        vrows[i] = newest->data[2] + row * newest->linesize[2];
       }
     }
     if (jpeg_write_raw_data(&jpeg, planes, 16) != 16) return 2;

@@ -11,6 +11,8 @@ int h264_cache_init(H264Cache* c) {
 void h264_cache_clear(H264Cache* c) {
   c->size = 0;
   c->frames = 0;
+  c->key_size = 0;
+  c->key_ms = 0;
   c->sps_size = 0;
   c->pps_size = 0;
 }
@@ -41,6 +43,8 @@ void h264_cache_push(H264Cache* c, const uint8_t* p, size_t n) {
   if (idr) {
     c->size = 0;
     c->frames = 0;
+    c->key_size = 0;
+    c->key_ms = 0;
     if (!h264_has(p, n, 7) && c->sps_size) {
       memcpy(c->data + c->size, c->sps, c->sps_size);
       c->size += c->sps_size;
@@ -54,8 +58,14 @@ void h264_cache_push(H264Cache* c, const uint8_t* p, size_t n) {
     memcpy(c->data + c->size, p, n);
     c->size += n;
     if (vcl) c->frames++;
+    if (idr) {
+      c->key_size = c->size;
+      c->key_ms = monotonic_ms();
+    }
   } else if (c->frames || idr) {
     c->size = 0;
     c->frames = 0;
+    c->key_size = 0;
+    c->key_ms = 0;
   }
 }

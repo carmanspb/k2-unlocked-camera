@@ -15,7 +15,7 @@
 #include "source.h"
 extern char** environ;
 static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, size_t size,
-                              unsigned frames, uint8_t** jpeg, size_t* jpeg_size) {
+                              unsigned frames, int ai, uint8_t** jpeg, size_t* jpeg_size) {
   if (!frames || !size) return -1;
   int input[2], output[2];
   if (pipe2(input, O_CLOEXEC)) return -1;
@@ -31,11 +31,15 @@ static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, 
   posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
   posix_spawn_file_actions_addclose(&actions, input[1]);
   posix_spawn_file_actions_addclose(&actions, output[0]);
-  char select[64];
-  snprintf(select, sizeof(select), "select=eq(n\\,%u)", frames - 1);
+  char select[128];
+  if (ai)
+    snprintf(select, sizeof(select), "select=eq(n\\,%u),scale=640:360:flags=fast_bilinear",
+             frames - 1);
+  else
+    snprintf(select, sizeof(select), "select=eq(n\\,%u)", frames - 1);
   char count[32];
   snprintf(count, sizeof(count), "%u", frames);
-  char* native_args[] = {(char*)exe, count, NULL};
+  char* native_args[] = {(char*)exe, count, ai ? "ai" : NULL, NULL};
   char* args[] = {(char*)exe, "-nostdin", "-hide_banner", "-loglevel", "error",
                   "-threads", "1",        "-probesize",   "2048",      "-analyzeduration",
                   "0",        "-f",       "h264",         "-i",        "pipe:0",
@@ -54,7 +58,8 @@ static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, 
   }
   fcntl(input[1], F_SETFL, O_NONBLOCK);
   fcntl(output[0], F_SETFL, O_NONBLOCK);
-  uint8_t* image = malloc(K2_FRAME_MAX);
+  size_t image_cap = ai ? 1024 * 1024 : K2_FRAME_MAX;
+  uint8_t* image = malloc(image_cap);
   size_t sent = 0, received = 0;
   int status = 0, done = 0, ok = 0;
   uint64_t deadline = monotonic_ms() + 10000;
@@ -73,10 +78,10 @@ static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, 
         input[1] = -1;
       }
     }
-    ssize_t n = read(output[0], image + received, K2_FRAME_MAX - received);
+    ssize_t n = read(output[0], image + received, image_cap - received);
     if (n > 0) {
       received += (size_t)n;
-      if (received == K2_FRAME_MAX) break;
+      if (received == image_cap) break;
     } else if (n < 0 && errno != EAGAIN && errno != EINTR)
       break;
     if (!done) {
@@ -105,11 +110,11 @@ static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, 
   return 0;
 }
 
-int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned frames,
+int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned frames, int ai,
                   uint8_t** jpeg, size_t* jpeg_size) {
   const char* helper = getenv("K2_CAMERA_SNAPSHOT_HELPER");
   if (helper && *helper && access(helper, X_OK) == 0 &&
-      snapshot_jpeg_exec(helper, 1, h264, size, frames, jpeg, jpeg_size) == 0)
+      snapshot_jpeg_exec(helper, 1, h264, size, frames, ai, jpeg, jpeg_size) == 0)
     return 0;
-  return snapshot_jpeg_exec(exe, 0, h264, size, frames, jpeg, jpeg_size);
+  return snapshot_jpeg_exec(exe, 0, h264, size, frames, ai, jpeg, jpeg_size);
 }

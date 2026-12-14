@@ -198,12 +198,13 @@ static int response(struct mg_connection* c, int status, const char* type, const
                        : status == 413 ? "Content Too Large"
                        : status == 503 ? "Service Unavailable"
                                        : "Error";
-  mg_printf(c,
-            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: "
-            "no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, "
-            "POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: "
-            "Content-Type\r\nAccess-Control-Expose-Headers: Location\r\n%s\r\n",
-            status, reason, type, size, extra ? extra : "");
+  mg_printf(
+      c,
+      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: "
+      "no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, "
+      "POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: "
+      "Content-Type\r\nAccess-Control-Expose-Headers: Location, X-Camera-Frame-Age-Ms\r\n%s\r\n",
+      status, reason, type, size, extra ? extra : "");
   if (size) mg_write(c, data, size);
   return status;
 }
@@ -260,7 +261,7 @@ static const char player[] =
     "Reconnecting…';retry=setTimeout(start,2000);};}"
     "start();window.addEventListener('pagehide',()=>{ws.onclose=null;ws.close();pc.close();});</"
     "script></body></html>";
-static int snapshot_request(struct mg_connection* c) {
+static int snapshot_request(struct mg_connection* c, int ai) {
   pthread_mutex_lock(&g.mutex);
   if (g.snapshot_jobs >= 2) {
     pthread_mutex_unlock(&g.mutex);
@@ -273,27 +274,38 @@ static int snapshot_request(struct mg_connection* c) {
   clock_gettime(CLOCK_MONOTONIC, &until);
   until.tv_sec += 10;
   int wait = 0;
-  while (!stopped && g.errors == errors && (g.generation <= generation || !g.cache.frames) && !wait)
+  while (!stopped && g.errors == errors &&
+         (ai ? (!g.cache.key_size || monotonic_ms() - g.cache.key_ms > 3000)
+             : (g.generation <= generation || !g.cache.frames)) &&
+         !wait)
     wait = pthread_cond_timedwait(&g.frame, &g.mutex, &until);
   uint8_t* h264 = NULL;
   size_t size = 0;
   unsigned frames = 0;
-  if (!stopped && g.errors == errors && g.generation > generation && g.cache.frames) {
-    size = g.cache.size;
-    frames = g.cache.frames;
+  uint64_t age_ms = 0;
+  if (!stopped && g.errors == errors &&
+      (ai ? (g.cache.key_size && monotonic_ms() - g.cache.key_ms <= 3000)
+          : (g.generation > generation && g.cache.frames))) {
+    size = ai ? g.cache.key_size : g.cache.size;
+    frames = ai ? 1 : g.cache.frames;
+    if (ai) age_ms = monotonic_ms() - g.cache.key_ms;
     h264 = malloc(size);
     if (h264) memcpy(h264, g.cache.data, size);
   }
   pthread_mutex_unlock(&g.mutex);
   uint8_t* jpeg = NULL;
   size_t jpeg_size = 0;
-  int success = h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, &jpeg, &jpeg_size) == 0;
+  int success =
+      h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, ai, &jpeg, &jpeg_size) == 0;
   free(h264);
   pthread_mutex_lock(&g.mutex);
   g.snapshot_jobs--;
   pthread_mutex_unlock(&g.mutex);
   wake_loop();
-  int status = success ? response(c, 200, "image/jpeg", jpeg, jpeg_size, NULL)
+  char extra[64] = "";
+  if (ai && success)
+    snprintf(extra, sizeof(extra), "X-Camera-Frame-Age-Ms: %llu\r\n", (unsigned long long)age_ms);
+  int status = success ? response(c, 200, "image/jpeg", jpeg, jpeg_size, extra)
                        : error_response(c, 503, "Snapshot unavailable");
   free(jpeg);
   return status;
@@ -308,7 +320,8 @@ static int request(struct mg_connection* c, void* data) {
   if (!strcmp(r->request_method, "GET")) {
     if (!strcmp(uri, "/") || !strcmp(uri, "/stream.html") || !strcmp(uri, "/webrtc.html"))
       return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
-    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c);
+    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c, 0);
+    if (!strcmp(uri, "/api/ai/frame.jpeg")) return snapshot_request(c, 1);
     if (!strcmp(uri, "/api/capabilities")) {
       const char* json =
           "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
