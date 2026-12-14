@@ -21,6 +21,8 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 
 The packaged service uses `/usr/lib/k2-unlocked/camera/k2-camera-snapshot` for JPEG conversion. If that helper is unavailable or fails, it uses the configured `ffmpeg` executable. Both paths return a fresh JPEG from the same H.264 capture source.
 
+The camera package supplies `K2Plus.json` at 1920×1080 and `K2Pro.json` at 1280×720, both at 15 FPS. K2 application settings obtains the factory model from K2 System and installs the matching file as `camera/camera.json`. The camera service reads that file at startup; it does not need to read the factory identity itself. Existing camera settings remain in place until a camera package settings update replaces them, with the previous settings backed up by K2 application settings.
+
 The K2 Unlocked package config and examples use `/dev/k2-chamber-camera`. The
 Alpine image creates this link for the CREALITY CAM USB capture node, so its
 `/dev/videoN` number can change without editing `camera.json`. The built-in

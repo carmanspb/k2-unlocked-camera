@@ -42,7 +42,8 @@ jobs:
           ignored-paths: |
             ${{ env.NON_BUILD_PATHS }}
             examples/camera*.json
-            packaging/camera.json
+            packaging/K2Plus.json
+            packaging/K2Pro.json
 
   build:
     needs: changes
