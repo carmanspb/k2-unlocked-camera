@@ -14,8 +14,8 @@
 
 #include "source.h"
 extern char** environ;
-int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned frames,
-                  uint8_t** jpeg, size_t* jpeg_size) {
+static int snapshot_jpeg_exec(const char* exe, int native, const uint8_t* h264, size_t size,
+                              unsigned frames, uint8_t** jpeg, size_t* jpeg_size) {
   if (!frames || !size) return -1;
   int input[2], output[2];
   if (pipe2(input, O_CLOEXEC)) return -1;
@@ -33,13 +33,17 @@ int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned fr
   posix_spawn_file_actions_addclose(&actions, output[0]);
   char select[64];
   snprintf(select, sizeof(select), "select=eq(n\\,%u)", frames - 1);
-  char* args[] = {
-      (char*)exe, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads",  "1", "-f",
-      "h264",     "-i",       "pipe:0",       "-vf",       select,  "-frames:v", "1", "-threads",
-      "1",        "-f",       "image2pipe",   "-vcodec",   "mjpeg", "-q:v",      "3", "pipe:1",
-      NULL};
+  char count[32];
+  snprintf(count, sizeof(count), "%u", frames);
+  char* native_args[] = {(char*)exe, count, NULL};
+  char* args[] = {(char*)exe, "-nostdin", "-hide_banner", "-loglevel", "error",
+                  "-threads", "1",        "-probesize",   "2048",      "-analyzeduration",
+                  "0",        "-f",       "h264",         "-i",        "pipe:0",
+                  "-vf",      select,     "-frames:v",    "1",         "-threads",
+                  "1",        "-f",       "image2pipe",   "-vcodec",   "mjpeg",
+                  "-q:v",     "3",        "pipe:1",       NULL};
   pid_t pid;
-  int spawned = posix_spawnp(&pid, exe, &actions, NULL, args, environ);
+  int spawned = posix_spawnp(&pid, exe, &actions, NULL, native ? native_args : args, environ);
   posix_spawn_file_actions_destroy(&actions);
   close(input[0]);
   close(output[1]);
@@ -99,4 +103,13 @@ int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned fr
   *jpeg = image;
   *jpeg_size = received;
   return 0;
+}
+
+int snapshot_jpeg(const char* exe, const uint8_t* h264, size_t size, unsigned frames,
+                  uint8_t** jpeg, size_t* jpeg_size) {
+  const char* helper = getenv("K2_CAMERA_SNAPSHOT_HELPER");
+  if (helper && *helper && access(helper, X_OK) == 0 &&
+      snapshot_jpeg_exec(helper, 1, h264, size, frames, jpeg, jpeg_size) == 0)
+    return 0;
+  return snapshot_jpeg_exec(exe, 0, h264, size, frames, jpeg, jpeg_size);
 }
