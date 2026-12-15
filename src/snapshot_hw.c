@@ -42,8 +42,8 @@ int main(int argc, char** argv) {
   char pipeline_text[512];
   snprintf(pipeline_text, sizeof(pipeline_text),
            "fdsrc fd=0 blocksize=65536 ! h264parse ! "
-           "video/x-h264,stream-format=byte-stream,alignment=au ! %s ! videoconvert ! "
-           "video/x-raw,format=I420 ! %sidentity name=gate ! jpegenc quality=80 ! "
+           "video/x-h264,stream-format=byte-stream,alignment=au ! %s ! identity name=gate ! "
+           "videoconvert ! video/x-raw,format=I420 ! %sjpegenc quality=80 ! "
            "fdsink fd=1 sync=false",
            decoder,
            argc == 3 ? "videoscale ! video/x-raw,format=I420,width=640,height=360 ! " : "");
