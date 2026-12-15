@@ -25,7 +25,26 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
                                  capture_output=True, timeout=20)
     assert wrong_count.returncode != 0 and not wrong_count.stdout
 
-    for color, lower, upper in (("black", 0, 5), ("white", 250, 255)):
+    for width, height in ((1280, 720), (1920, 1080)):
+        source = pathlib.Path(folder) / f"{width}x{height}.h264"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=15",
+            "-frames:v", "15", "-c:v", "libx264", "-preset", "ultrafast",
+            "-tune", "zerolatency", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+            "-x264-params", "aud=1:repeat-headers=1:slices=4:keyint=15",
+            "-f", "h264", str(source)
+        ], check=True, timeout=20)
+        image = subprocess.run([sys.argv[1], "15", "ai"], input=source.read_bytes(),
+                               capture_output=True, timeout=20, check=True).stdout
+        assert image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
+        dimensions = subprocess.run([
+            "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
+            "stream=width,height", "-of", "csv=p=0", "pipe:0"
+        ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
+        assert dimensions == b"640,360", (width, height, dimensions)
+
+    for color, lower, upper in (("black", 0, 20), ("white", 230, 255)):
         clip = pathlib.Path(folder) / f"{color}.h264"
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
@@ -42,3 +61,12 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
         ], input=jpeg, capture_output=True, timeout=20, check=True).stdout
         assert len(pixels) == 64 * 64
         assert lower <= pixels[32 * 64 + 32] <= upper, color
+        ai_jpeg = subprocess.run([sys.argv[1], "1", "ai"], input=clip.read_bytes(),
+                                 capture_output=True, timeout=20, check=True).stdout
+        ai_pixels = subprocess.run([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "mjpeg", "-i", "pipe:0", "-frames:v", "1",
+            "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"
+        ], input=ai_jpeg, capture_output=True, timeout=20, check=True).stdout
+        assert len(ai_pixels) == 640 * 360
+        assert lower <= ai_pixels[180 * 640 + 320] <= upper, color

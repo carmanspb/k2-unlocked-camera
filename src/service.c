@@ -260,7 +260,7 @@ static const char player[] =
     "Reconnecting…';retry=setTimeout(start,2000);};}"
     "start();window.addEventListener('pagehide',()=>{ws.onclose=null;ws.close();pc.close();});</"
     "script></body></html>";
-static int snapshot_request(struct mg_connection* c) {
+static int snapshot_request(struct mg_connection* c, int ai) {
   pthread_mutex_lock(&g.mutex);
   if (g.snapshot_jobs >= 2) {
     pthread_mutex_unlock(&g.mutex);
@@ -287,7 +287,8 @@ static int snapshot_request(struct mg_connection* c) {
   pthread_mutex_unlock(&g.mutex);
   uint8_t* jpeg = NULL;
   size_t jpeg_size = 0;
-  int success = h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, &jpeg, &jpeg_size) == 0;
+  int success =
+      h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, ai, &jpeg, &jpeg_size) == 0;
   free(h264);
   pthread_mutex_lock(&g.mutex);
   g.snapshot_jobs--;
@@ -308,7 +309,8 @@ static int request(struct mg_connection* c, void* data) {
   if (!strcmp(r->request_method, "GET")) {
     if (!strcmp(uri, "/") || !strcmp(uri, "/stream.html") || !strcmp(uri, "/webrtc.html"))
       return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
-    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c);
+    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c, 0);
+    if (!strcmp(uri, "/api/ai/frame.jpeg")) return snapshot_request(c, 1);
     if (!strcmp(uri, "/api/capabilities")) {
       const char* json =
           "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","

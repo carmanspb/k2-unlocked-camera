@@ -106,6 +106,14 @@ def main():
                     assert response.headers["Content-Type"] == "image/jpeg"
                     assert image[:2] == b"\xff\xd8"
                 assert status()["frames"] > before
+                with request("api/ai/frame.jpeg?src=chamber") as response:
+                    image = response.read()
+                    assert response.headers["Content-Type"] == "image/jpeg"
+                    dimensions = subprocess.run([
+                        "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
+                        "stream=width,height", "-of", "csv=p=0", "pipe:0"
+                    ], input=image, capture_output=True, timeout=10, check=True).stdout.strip()
+                    assert dimensions == b"640,360"
                 wait(lambda: not status()["capture_active"], "snapshot capture release")
                 try:
                     request("api/webrtc?src=chamber", b"invalid SDP", "POST")
