@@ -68,7 +68,7 @@ jobs:
         run: |
           packages=(build-essential cmake ccache python3-jinja2 python3-jsonschema)
           if [[ "$TARGET" == host ]]; then
-            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev pkg-config)
+            packages+=(clang-format libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav pkg-config)
           else
             packages+=(gcc-arm-linux-gnueabihf libc6-dev-armhf-cross)
           fi
@@ -104,6 +104,23 @@ jobs:
       - name: Build
         if: env.NATIVE_CHECKS_NEEDED == 'true'
         run: cmake --build --preset ${{ matrix.target }} --parallel 2
+      - name: Enable ARM container execution
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'armv7'
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+      - name: Build ARM snapshot helpers
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'armv7'
+        run: |
+          mkdir -p "$RUNNER_TEMP/camera-arm-helpers"
+          docker run --rm --platform linux/arm/v7 \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/camera-arm-helpers:/out" \
+            alpine:3.25 sh -eu -c '
+              apk add --no-cache gcc musl-dev ffmpeg-dev libjpeg-turbo-dev gstreamer-dev gst-plugins-base-dev pkgconf
+              cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot \
+                /src/src/snapshot_helper.c $(pkg-config --cflags --libs libavcodec libavutil libjpeg)
+              cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot-hw \
+                /src/src/snapshot_hw.c $(pkg-config --cflags --libs gstreamer-1.0)
+            '
+          readelf -h "$RUNNER_TEMP/camera-arm-helpers/k2-camera-snapshot-hw" | grep -E 'Machine:.*ARM'
       - name: Host checks
         if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         run: |
@@ -121,6 +138,12 @@ jobs:
         if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         env:
           K2_CAMERA_SNAPSHOT_HELPER: ${{ github.workspace }}/build/host/k2-camera-snapshot
+        run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
+      - name: Accelerated JPEG service checks
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
+        env:
+          K2_CAMERA_SNAPSHOT_HW_HELPER: ${{ github.workspace }}/build/host/k2-camera-snapshot-hw
+          K2_CAMERA_GST_DECODER: avdec_h264
         run: python3 tests/service_smoke.py --binary build/host/k2-camera --browser
       - name: Check dependency checkout is unchanged
         if: env.NATIVE_CHECKS_NEEDED == 'true'
