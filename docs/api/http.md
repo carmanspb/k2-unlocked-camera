@@ -43,6 +43,7 @@ Feature support does not mean a relay is configured or selected. Supply session 
 | `revision` | String | Build revision; development builds can carry a dirty suffix. |
 | `srtp_backend` | String | `openssl` or `portable` |
 | `viewers` | Integer | Reserved WebRTC sessions plus playing RTSP consumers. |
+| `max_viewers` | Integer | Configured shared viewer limit. Snapshot requests use separate workers. |
 | `capture_active` | Boolean | Whether the shared source is open. |
 | `frames` | Integer | Captured frame counter for this process lifetime; resets on restart. |
 | `width`, `height`, `fps` | Integer | Configured capture dimensions and frame rate. |
@@ -57,7 +58,7 @@ Each request waits for a newly captured frame and decodes the required H.264 gro
 
 The AI route waits for a newly captured frame, like the full-resolution route. It resizes the decoded full view to 640×360 before JPEG encoding, with no crop. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360.
 
-`503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve one of the four viewer slots.
+`503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve viewer slots.
 
 ## HTTP SDP session
 
