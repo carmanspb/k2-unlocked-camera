@@ -121,6 +121,14 @@ jobs:
                 /src/src/snapshot_hw.c $(pkg-config --cflags --libs gstreamer-1.0)
             '
           readelf -h "$RUNNER_TEMP/camera-arm-helpers/k2-camera-snapshot-hw" | grep -E 'Machine:.*ARM'
+      - name: Upload ARM snapshot helper for printer verification
+        if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'armv7'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: camera-snapshot-hw-armv7
+          path: ${{ runner.temp }}/camera-arm-helpers/k2-camera-snapshot-hw
+          if-no-files-found: error
+          retention-days: 1
       - name: Host checks
         if: env.NATIVE_CHECKS_NEEDED == 'true' && matrix.target == 'host'
         run: |
