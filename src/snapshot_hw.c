@@ -40,13 +40,16 @@ int main(int argc, char** argv) {
   if (strcmp(decoder, "v4l2slh264dec") && strcmp(decoder, "avdec_h264")) return 2;
   gst_init(NULL, NULL);
   char pipeline_text[512];
+  const int ai = argc == 3;
+  const char* output_path = ai ? "video/x-raw,format=NV12 ! videoscale ! "
+                                 "video/x-raw,format=NV12,width=640,height=360 ! "
+                               : "videoconvert ! video/x-raw,format=I420 ! ";
+  const char* software_conversion = ai && !strcmp(decoder, "avdec_h264") ? "videoconvert ! " : "";
   snprintf(pipeline_text, sizeof(pipeline_text),
            "fdsrc fd=0 blocksize=65536 ! h264parse ! "
            "video/x-h264,stream-format=byte-stream,alignment=au ! %s ! identity name=gate ! "
-           "videoconvert ! video/x-raw,format=I420 ! %sjpegenc quality=80 ! "
-           "fdsink fd=1 sync=false",
-           decoder,
-           argc == 3 ? "videoscale ! video/x-raw,format=I420,width=640,height=360 ! " : "");
+           "%s%sjpegenc quality=80 ! fdsink fd=1 sync=false",
+           decoder, software_conversion, output_path);
   GError* error = NULL;
   GstElement* pipeline = gst_parse_launch(pipeline_text, &error);
   if (error) {
