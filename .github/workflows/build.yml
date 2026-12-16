@@ -118,7 +118,7 @@ jobs:
               cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot \
                 /src/src/snapshot_helper.c $(pkg-config --cflags --libs libavcodec libavutil libjpeg)
               cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot-hw \
-                /src/src/snapshot_hw.c $(pkg-config --cflags --libs gstreamer-1.0 gstreamer-video-1.0 libjpeg)
+                /src/src/snapshot_hw.c $(pkg-config --cflags --libs gstreamer-1.0)
             '
           readelf -h "$RUNNER_TEMP/camera-arm-helpers/k2-camera-snapshot-hw" | grep -E 'Machine:.*ARM'
       - name: Upload ARM snapshot helper for printer verification
