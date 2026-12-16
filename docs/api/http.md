@@ -54,7 +54,7 @@ A viewer count above zero does not prove ICE, DTLS or decoding completed. The so
 
 ## Snapshot
 
-Each request waits for a newly captured frame and decodes the required H.264 group. The hardware helper uses the Cedrus decoder and encodes only the last decoded frame when the platform media runtime is available. The native software helper and then FFmpeg provide fallbacks. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
+Each request waits for a newly captured frame and decodes the required H.264 group. The hardware helper uses the Cedrus decoder and encodes only the last decoded frame when the platform media runtime is available. Repeated AI requests reuse one helper process; it exits after ten seconds idle. The native software helper and then FFmpeg provide fallbacks. There is no reused JPEG cache. Two snapshot jobs may run concurrently, although AI requests share one hardware helper. Capture wait and decoder execution each have a bounded ten-second deadline.
 
 The AI route waits for a newly captured frame, like the full-resolution route. It resizes the decoded full view to 640×360 before JPEG encoding, with no crop. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360.
 

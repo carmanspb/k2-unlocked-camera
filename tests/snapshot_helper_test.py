@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check native JPEG conversion directly, without the service's FFmpeg fallback."""
 import pathlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,21 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
                             capture_output=True, timeout=20, check=True)
     assert result.stdout.startswith(b"\xff\xd8")
     assert result.stdout.endswith(b"\xff\xd9")
+    if pathlib.Path(sys.argv[1]).name.endswith("-hw"):
+        server = subprocess.Popen([sys.argv[1], "--server"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for count, expected_jpeg in ((15, True), (14, False), (15, True)):
+                server.stdin.write(struct.pack("=III", len(encoded), count, 1) + encoded)
+                server.stdin.flush()
+                length = struct.unpack("=I", server.stdout.read(4))[0]
+                image = server.stdout.read(length)
+                assert bool(length) == expected_jpeg
+                if expected_jpeg:
+                    assert image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
     wrong_count = subprocess.run([sys.argv[1], "14"], input=encoded,
                                  capture_output=True, timeout=20)
     assert wrong_count.returncode != 0 and not wrong_count.stdout
