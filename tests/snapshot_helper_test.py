@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
                                  capture_output=True, timeout=20)
     assert wrong_count.returncode != 0 and not wrong_count.stdout
 
+    sources = []
     for width, height in ((1280, 720), (1920, 1080)):
         source = pathlib.Path(folder) / f"{width}x{height}.h264"
         subprocess.run([
@@ -51,6 +52,7 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
             "-x264-params", "aud=1:repeat-headers=1:slices=4:keyint=15",
             "-f", "h264", str(source)
         ], check=True, timeout=20)
+        sources.append(source.read_bytes())
         image = subprocess.run([sys.argv[1], "15", "ai"], input=source.read_bytes(),
                                capture_output=True, timeout=20, check=True).stdout
         assert image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
@@ -59,6 +61,24 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
             "stream=width,height", "-of", "csv=p=0", "pipe:0"
         ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
         assert dimensions == b"640,360", (width, height, dimensions)
+
+    if pathlib.Path(sys.argv[1]).name.endswith("-hw"):
+        server = subprocess.Popen([sys.argv[1], "--server"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for clip in (*sources, *reversed(sources)):
+                server.stdin.write(struct.pack("=III", len(clip), 15, 1) + clip)
+                server.stdin.flush()
+                length = struct.unpack("=I", server.stdout.read(4))[0]
+                image = server.stdout.read(length)
+                dimensions = subprocess.run([
+                    "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
+                    "stream=width,height", "-of", "csv=p=0", "pipe:0"
+                ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
+                assert dimensions == b"640,360", dimensions
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
 
     for color, lower, upper in (("black", 0, 20), ("white", 230, 255)):
         clip = pathlib.Path(folder) / f"{color}.h264"
