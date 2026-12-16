@@ -112,6 +112,7 @@ try {
 
 async function browserCheck(base, source, changing, options = {}) {
     const peers = [];
+    const capacitySockets = [];
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     async function until(predicate, label, timeout = 10000) {
         const end = performance.now() + timeout;
@@ -321,10 +322,23 @@ async function browserCheck(base, source, changing, options = {}) {
         const current = state[source];
         const active = current.producers;
         if (active.length !== 1 || current.consumers.length !== 4) throw new Error('Four viewers did not share one producer');
+        const capacity = (await (await fetch(new URL('api/status', base))).json()).max_viewers;
+        for (let i = 4; i < capacity; i++) {
+            const endpoint = new URL('api/ws?src=' + source, base);
+            endpoint.protocol = 'ws:';
+            const ws = new WebSocket(endpoint);
+            capacitySockets.push(ws);
+            await until(() => ws.readyState === WebSocket.OPEN, 'capacity test socket');
+        }
+        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === capacity,
+                    'all viewer slots reserved');
         const rejected = await fetch(new URL('api/webrtc?src=' + source, base), {
             method:'POST', body:peers[0].pc.localDescription.sdp
         });
-        if (rejected.status !== 503) throw new Error('Fifth viewer was not rejected');
+        if (rejected.status !== 503) throw new Error('Viewer beyond configured limit was not rejected');
+        for (const ws of capacitySockets.splice(0)) ws.close();
+        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 4,
+                    'capacity test sockets released');
         const first = await snapshot();
         await pause(1100);
         const second = await snapshot();
@@ -348,6 +362,7 @@ async function browserCheck(base, source, changing, options = {}) {
             replacement_frames: await frames(replacement)};
         return result;
     } finally {
+        for (const ws of capacitySockets) ws.close();
         await Promise.all(peers.map(close));
     }
 }

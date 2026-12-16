@@ -6,11 +6,13 @@ Build the service with the [developer guide](development/README.md). Copy a [con
 ./build/release/k2-camera -c local/camera.json
 ```
 
-Defaults are 1080p / 15 FPS and four viewers. See [configuration](configuration.md) for every field and the LAN template.
+Defaults are 1080p / 15 FPS and six viewers. See [configuration](configuration.md) for every field and the LAN template.
 
 ## Camera URLs
 
 These URLs assume the client and service run on the same host. From another device, replace `localhost` with the service host's current LAN address.
+
+On a K2 Unlocked printer, the camera listens on loopback and nginx exposes it under `/webcam/`. For example, use `http://<printer-ip>/webcam/api/ai/frame.jpeg?src=chamber` for AI snapshots. The unprefixed `/api/` path belongs to Moonraker.
 
 | Consumer | URL |
 | --- | --- |
@@ -36,6 +38,6 @@ The built-in player below uses a generated test pattern.
 
 ## Runtime checks
 
-`GET /api/status` reports configured dimensions/rate, reserved viewers and whether capture is active. A reserved viewer with inactive capture can be a session still negotiating. Use the [API reference](api/README.md) for field definitions, session state and failure codes.
+`GET /api/status` reports configured dimensions/rate, reserved viewers, the configured viewer limit and whether capture is active. A reserved viewer with inactive capture can be a session still negotiating. Use the [API reference](api/README.md) for field definitions, session state and failure codes.
 
 Service installation, firmware startup and release deployment belong to the distribution. Configuration changes require a service restart.

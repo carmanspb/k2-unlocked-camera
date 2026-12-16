@@ -2,7 +2,7 @@
 
 The camera service owns capture, H.264 passthrough, snapshots, ICE, DTLS-SRTP and media delivery. The Creality bridge translates Creality signaling envelopes and owns its authenticated cloud connection. Media packets travel between the camera service and the viewer, without passing through the bridge process.
 
-One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The shared limit is four viewers, including playing RTSP consumers. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
+One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is six viewers, including playing RTSP consumers. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
 
 ## Discover capabilities
 
@@ -72,7 +72,7 @@ Request `webrtc/session` again to read current transport state. Reports include 
 
 Messages must be text JSON, at most 65536 bytes. Offers are limited to 32768 bytes. Candidate strings are limited to 1024 bytes and 128 messages per connection, including end markers; configured sessions retain up to 16 candidates received before the offer. Invalid JSON, duplicate/extra request fields, wrong value types, invalid configuration or candidates close the connection. A JSON error response is not guaranteed for malformed requests.
 
-Opening a connection reserves a viewer slot. A full viewer limit can refuse the upgrade or close a connection during reservation. HTTP's `503` behavior does not apply to an already upgraded socket. Only one offer is accepted per connection; use a replacement connection for renegotiation.
+Opening a connection reserves a viewer slot. When full, the service completes the WebSocket upgrade, sends an `error` message stating the current usage and configured limit, then closes the connection. HTTP's `503` behavior does not apply to an already upgraded socket. Only one offer is accepted per connection; use a replacement connection for renegotiation.
 
 Server candidate messages contain string `value`, string `sdpMid` and integer `sdpMLineIndex`. The bridge forwards these media identifiers with the candidate; they must not be assumed to be `0`. An empty `value` marks the end of server gathering.
 

@@ -12,6 +12,13 @@ import time
 import urllib.error
 import urllib.request
 
+WEBSOCKET_UPGRADE = (
+    b"GET /api/ws?src=chamber HTTP/1.1\r\n"
+    b"Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    b"Sec-WebSocket-Version: 13\r\n\r\n"
+)
+
 
 def port():
     with socket.socket() as sock:
@@ -24,7 +31,7 @@ def udp_ports():
         first = random.randrange(30000, 60000)
         with contextlib.ExitStack() as stack:
             try:
-                for current in range(first, first + 4):
+                for current in range(first, first + 6):
                     sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                     sock.bind(("127.0.0.1", current))
                 return first
@@ -89,13 +96,32 @@ def main():
                 with direct.open(f"http://127.0.0.2:{http}/api/status", timeout=3) as response:
                     assert json.load(response)["implementation"] == "native"
                 assert not status()["capture_active"]
+                assert status()["max_viewers"] == 6
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)
                     assert capabilities["version"] == 1 and capabilities["answerer"]
                     assert not capabilities["offerer"] and capabilities["local_turn"] and capabilities["ice_config_version"] == 1
+                with contextlib.ExitStack() as slots:
+                    for _ in range(6):
+                        viewer = slots.enter_context(
+                            socket.create_connection(("127.0.0.1", http), timeout=5)
+                        )
+                        viewer.sendall(WEBSOCKET_UPGRADE)
+                        assert b" 101 " in viewer.recv(4096)
+                    wait(lambda: status()["viewers"] == 6, "six reserved viewers")
+                    with socket.create_connection(("127.0.0.1", http), timeout=5) as rejected:
+                        rejected.sendall(WEBSOCKET_UPGRADE)
+                        reply = rejected.recv(4096)
+                        while b"6 of 6 slots in use" not in reply:
+                            more = rejected.recv(4096)
+                            assert more, reply
+                            reply += more
+                        assert b" 101 " in reply and b'"type":"error"' in reply
+                    assert status()["viewers"] == 6
+                wait(lambda: status()["viewers"] == 0, "viewer slot release")
                 # An idle signaling connection must expire without retaining a worker.
                 with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:
-                    idle.sendall(b"GET /api/ws?src=chamber HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+                    idle.sendall(WEBSOCKET_UPGRADE)
                     assert b" 101 " in idle.recv(4096)
                     while idle.recv(4096):
                         pass
