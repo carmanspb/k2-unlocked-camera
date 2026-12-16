@@ -52,6 +52,16 @@ static int transfer(int fd, void* data, size_t size, int writing, int timeout_ms
   return 0;
 }
 
+static const char* conversion_path(int ai) {
+  if (!ai) return "videoconvert ! video/x-raw,format=I420 ! ";
+  const char* scale_method = getenv("K2_CAMERA_GST_SCALE_METHOD");
+  if (scale_method && !strcmp(scale_method, "nearest"))
+    return "video/x-raw,format=NV12 ! videoscale method=nearest-neighbour ! "
+           "video/x-raw,format=NV12,width=640,height=360 ! ";
+  return "video/x-raw,format=NV12 ! videoscale ! "
+         "video/x-raw,format=NV12,width=640,height=360 ! ";
+}
+
 static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected, int ai,
                            uint8_t** output, size_t* output_size) {
   int input_fd = memfd_create("k2-camera-h264", MFD_CLOEXEC);
@@ -69,9 +79,7 @@ static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected,
     close(output_fd);
     return -1;
   }
-  const char* output_path = ai ? "video/x-raw,format=NV12 ! videoscale ! "
-                                 "video/x-raw,format=NV12,width=640,height=360 ! "
-                               : "videoconvert ! video/x-raw,format=I420 ! ";
+  const char* output_path = conversion_path(ai);
   const char* software_conversion = ai && !strcmp(decoder, "avdec_h264") ? "videoconvert ! " : "";
   char pipeline_text[512];
   snprintf(pipeline_text, sizeof(pipeline_text),
@@ -165,9 +173,7 @@ int main(int argc, char** argv) {
   gst_init(NULL, NULL);
   char pipeline_text[512];
   const int ai = argc == 3;
-  const char* output_path = ai ? "video/x-raw,format=NV12 ! videoscale ! "
-                                 "video/x-raw,format=NV12,width=640,height=360 ! "
-                               : "videoconvert ! video/x-raw,format=I420 ! ";
+  const char* output_path = conversion_path(ai);
   const char* software_conversion = ai && !strcmp(decoder, "avdec_h264") ? "videoconvert ! " : "";
   snprintf(pipeline_text, sizeof(pipeline_text),
            "fdsrc fd=0 blocksize=65536 ! h264parse ! "
