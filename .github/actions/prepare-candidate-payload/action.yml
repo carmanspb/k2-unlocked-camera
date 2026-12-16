@@ -33,12 +33,29 @@ runs:
       cmake --preset armv7
       cmake --build --preset armv7 --parallel 2
     shell: bash
+  - name: Enable ARM container execution
+    uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+  - name: Build Alpine ARMv7 snapshot helper
+    run: |
+      mkdir -p payload/runtime
+      docker run --rm --platform linux/arm/v7 \
+        -v "$PWD:/src:ro" -v "$PWD/payload/runtime:/out" \
+        alpine:3.25 sh -eu -c '
+          apk add --no-cache gcc musl-dev ffmpeg-dev libjpeg-turbo-dev gstreamer-dev gst-plugins-base-dev pkgconf
+          cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot \
+            /src/src/snapshot_helper.c $(pkg-config --cflags --libs libavcodec libavutil libjpeg)
+          cc -O2 -Wall -Wextra -Werror -o /out/k2-camera-snapshot-hw \
+            /src/src/snapshot_hw.c $(pkg-config --cflags --libs gstreamer-1.0)
+        '
+      readelf -h payload/runtime/k2-camera-snapshot | grep -E 'Machine:.*ARM'
+      readelf -h payload/runtime/k2-camera-snapshot-hw | grep -E 'Machine:.*ARM'
+    shell: bash
   - name: Assemble camera payload
     run: |
       readelf -h build/armv7/k2-camera | grep -E 'Machine:.*ARM'
       mkdir -p payload/runtime payload/licenses release-assets
       install -m 755 build/armv7/k2-camera payload/runtime/k2-camera
-      cp packaging/k2-camera.init packaging/camera.json payload/
+      cp packaging/k2-camera.init packaging/K2Plus.json packaging/K2Pro.json payload/
       cp LICENSE THIRD_PARTY_NOTICES.md payload/licenses/
       cp -r licenses/. payload/licenses/
       : "${SOURCE_DATE_EPOCH:?Expected the selected source timestamp}"

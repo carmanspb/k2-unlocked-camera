@@ -4,12 +4,12 @@ Build outputs belong under `build/`. The tracked [CMake presets](../../CMakePres
 
 ## Requirements
 
-Linux, Git, a C11 compiler, CMake 3.24 or later, Make, patch, and Python 3 with `jinja2` and `jsonschema`. Host SRTP acceleration requires OpenSSL 3 development files. ARMv7 builds need the GNU hard-float cross compiler. Generated-video tests require FFmpeg, Node 22 or later, and Chrome.
+Linux, Git, a C11 compiler, CMake 3.24 or later, Make, patch, and Python 3 with `jinja2` and `jsonschema`. Host SRTP acceleration requires OpenSSL 3 development files. The host snapshot helpers require FFmpeg, libjpeg-turbo, and GStreamer development files. Generated-video tests require the GStreamer base, good, bad, and libav plugins, FFmpeg, Node 22 or later, and Chrome. ARMv7 builds need the GNU hard-float cross compiler.
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt-get install build-essential cmake git patch libssl-dev ffmpeg python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
+sudo apt-get install build-essential cmake git patch libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav pkg-config python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
 ```
 
 Install Node and Chrome through the normal platform packages. Bootstrap pinned sources from the repository root:
@@ -34,6 +34,7 @@ cmake --preset host
 cmake --build --preset host --parallel 2
 ctest --preset host
 python3 tests/service_smoke.py --binary build/host/k2-camera --browser
+K2_CAMERA_SNAPSHOT_HELPER="$PWD/build/host/k2-camera-snapshot" python3 tests/service_smoke.py --binary build/host/k2-camera --browser
 ```
 
 The browser suite uses generated multislice H.264 and temporary local listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets. The network checks simulate multiple interfaces and DHCP replacement; `network-refresh` verifies that the same running service produces new SDP candidates after a simulated address change, without capturing video.
@@ -72,7 +73,7 @@ cmake --preset armv7
 cmake --build --preset armv7 --parallel 2
 ```
 
-The artifacts are `build/release/k2-camera` and `build/armv7/k2-camera`. Cross-compilation does not execute target tests. The ARM preset links statically and defaults to portable SRTP crypto; see [target crypto configuration](dependencies.md#srtp-crypto).
+The service artifacts are `build/release/k2-camera` and `build/armv7/k2-camera`. The candidate payload action separately compiles the Alpine ARMv7 snapshot helper and includes it as `runtime/k2-camera-snapshot`. Cross-compilation does not execute target tests. The ARM preset links the service statically and defaults to portable SRTP crypto; see [target crypto configuration](dependencies.md#srtp-crypto).
 
 K2 Unlocked owns firmware assembly and release packaging. Supply the selected binary, a configuration template, application/third-party notices and the corresponding covered source required by dependency licenses. Do not ship developer fixtures, private configuration, logs or build caches. `dist/` and `artifacts/` are ignored staging locations, not source directories. A release profile does not install, register or start a service.
 

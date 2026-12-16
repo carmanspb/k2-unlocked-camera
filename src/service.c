@@ -31,7 +31,7 @@
 #define K2_SRTP_BACKEND "portable"
 #endif
 extern void k2_http_shutdown(const struct mg_connection*);
-#define MAX_PEERS 4
+#define MAX_PEERS 6
 typedef struct {
   PeerConnection* pc;
   K2Ice* ice;
@@ -260,7 +260,7 @@ static const char player[] =
     "Reconnecting…';retry=setTimeout(start,2000);};}"
     "start();window.addEventListener('pagehide',()=>{ws.onclose=null;ws.close();pc.close();});</"
     "script></body></html>";
-static int snapshot_request(struct mg_connection* c) {
+static int snapshot_request(struct mg_connection* c, int ai) {
   pthread_mutex_lock(&g.mutex);
   if (g.snapshot_jobs >= 2) {
     pthread_mutex_unlock(&g.mutex);
@@ -287,7 +287,8 @@ static int snapshot_request(struct mg_connection* c) {
   pthread_mutex_unlock(&g.mutex);
   uint8_t* jpeg = NULL;
   size_t jpeg_size = 0;
-  int success = h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, &jpeg, &jpeg_size) == 0;
+  int success =
+      h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, ai, &jpeg, &jpeg_size) == 0;
   free(h264);
   pthread_mutex_lock(&g.mutex);
   g.snapshot_jobs--;
@@ -308,7 +309,8 @@ static int request(struct mg_connection* c, void* data) {
   if (!strcmp(r->request_method, "GET")) {
     if (!strcmp(uri, "/") || !strcmp(uri, "/stream.html") || !strcmp(uri, "/webrtc.html"))
       return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
-    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c);
+    if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c, 0);
+    if (!strcmp(uri, "/api/ai/frame.jpeg")) return snapshot_request(c, 1);
     if (!strcmp(uri, "/api/capabilities")) {
       const char* json =
           "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
@@ -329,10 +331,11 @@ static int request(struct mg_connection* c, void* data) {
       if (!strcmp(uri, "/api/status"))
         snprintf(json, sizeof(json),
                  "{\"implementation\":\"native\",\"revision\":\"%s\",\"srtp_backend\":\"%s\","
-                 "\"viewers\":%u,\"capture_"
+                 "\"viewers\":%u,\"max_viewers\":%u,\"capture_"
                  "active\":%s,\"frames\":%llu,\"width\":%u,\"height\":%u,\"fps\":%u}",
-                 K2_REVISION, K2_SRTP_BACKEND, viewers, capture ? "true" : "false",
-                 (unsigned long long)frames, g.config.width, g.config.height, g.config.fps);
+                 K2_REVISION, K2_SRTP_BACKEND, viewers, g.config.max_viewers,
+                 capture ? "true" : "false", (unsigned long long)frames, g.config.width,
+                 g.config.height, g.config.fps);
       else {
         snprintf(json, sizeof(json), "{\"chamber\":{\"producers\":[%s],\"consumers\":[",
                  capture ? "{\"type\":\"native-h264\"}" : "");
@@ -395,26 +398,39 @@ static int request(struct mg_connection* c, void* data) {
 }
 static int websocket_connect(const struct mg_connection* c, void* data) {
   (void)data;
-  if (!source_query(c)) return 1;
-  pthread_mutex_lock(&g.mutex);
-  int full = peer_count() + rtsp_viewers(&g.rtsp) >= g.config.max_viewers;
-  pthread_mutex_unlock(&g.mutex);
-  return full;
+  (void)c;
+  return 0;
+}
+static void websocket_reject(struct mg_connection* c, const char* reason) {
+  char json[192];
+  snprintf(json, sizeof(json), "{\"type\":\"error\",\"value\":\"%s\"}", reason);
+  mg_websocket_write(c, 1, json, strlen(json));
+  k2_http_shutdown(c);
 }
 static void websocket_ready(struct mg_connection* c, void* data) {
   (void)data;
+  if (!source_query(c)) {
+    websocket_reject(c, "Unknown camera stream");
+    return;
+  }
   WsSession* s = calloc(1, sizeof(*s));
   if (!s) {
-    k2_http_shutdown(c);
+    websocket_reject(c, "Camera signaling resources unavailable");
     return;
   }
   pthread_mutex_lock(&g.mutex);
   Viewer* v = reserve_peer(c);
+  unsigned used = peer_count() + rtsp_viewers(&g.rtsp);
   if (v) s->id = v->id;
   pthread_mutex_unlock(&g.mutex);
   if (!s->id) {
     free(s);
-    k2_http_shutdown(c);
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "Camera viewer limit reached: %u of %u slots in use. Close another camera stream and "
+             "retry.",
+             used, g.config.max_viewers);
+    websocket_reject(c, reason);
     return;
   }
   mg_set_user_connection_data(c, s);
@@ -640,7 +656,7 @@ int main(int argc, char** argv) {
   const char* options[] = {"listening_ports",
                            g.config.listen,
                            "num_threads",
-                           "8",
+                           "16",
                            "enable_keep_alive",
                            "yes",
                            "request_timeout_ms",
