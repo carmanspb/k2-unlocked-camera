@@ -4,12 +4,12 @@ Build outputs belong under `build/`. The tracked [CMake presets](../../CMakePres
 
 ## Requirements
 
-Linux, Git, a C11 compiler, CMake 3.24 or later, Make, patch, and Python 3 with `jinja2` and `jsonschema`. Host SRTP acceleration requires OpenSSL 3 development files. The host snapshot helper requires FFmpeg and libjpeg-turbo development files. ARMv7 builds need the GNU hard-float cross compiler. Generated-video tests require FFmpeg, Node 22 or later, and Chrome.
+Linux, Git, a C11 compiler, CMake 3.24 or later, Make, patch, and Python 3 with `jinja2` and `jsonschema`. Host SRTP acceleration requires OpenSSL 3 development files. The host snapshot helpers require FFmpeg, libjpeg-turbo, and GStreamer development files. Generated-video tests require the GStreamer base, good, bad, and libav plugins, FFmpeg, Node 22 or later, and Chrome. ARMv7 builds need the GNU hard-float cross compiler.
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt-get install build-essential cmake git patch libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev pkg-config python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
+sudo apt-get install build-essential cmake git patch libssl-dev ffmpeg libavcodec-dev libavutil-dev libjpeg-turbo8-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav pkg-config python3-jinja2 python3-jsonschema gcc-arm-linux-gnueabihf
 ```
 
 Install Node and Chrome through the normal platform packages. Bootstrap pinned sources from the repository root:
