@@ -200,10 +200,10 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(k2-camera-snapshot PRIVATE PkgConfig::SNAPSHOT_AV JPEG::JPEG)
   add_test(NAME snapshot-helper COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/snapshot_helper_test.py" $<TARGET_FILE:k2-camera-snapshot>)
-  pkg_check_modules(SNAPSHOT_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+  pkg_check_modules(SNAPSHOT_GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-video-1.0)
   add_executable(k2-camera-snapshot-hw src/snapshot_hw.c)
   target_compile_options(k2-camera-snapshot-hw PRIVATE -Wall -Wextra -Werror)
-  target_link_libraries(k2-camera-snapshot-hw PRIVATE PkgConfig::SNAPSHOT_GST)
+  target_link_libraries(k2-camera-snapshot-hw PRIVATE PkgConfig::SNAPSHOT_GST JPEG::JPEG)
   add_test(NAME snapshot-hardware-pipeline COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/snapshot_helper_test.py" $<TARGET_FILE:k2-camera-snapshot-hw>)
   set_tests_properties(snapshot-hardware-pipeline PROPERTIES ENVIRONMENT "K2_CAMERA_GST_DECODER=avdec_h264")
