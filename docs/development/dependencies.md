@@ -16,7 +16,7 @@ CMake copies selected upstream sources into the current build directory and appl
 
 Eight generic internal symbols are namespaced when compiling libjuice to avoid collisions with libpeer. Unused libjuice server sections are discarded from the service binary; cross/release builds disable server support. Host fixtures can link the private test server. No TURN server listener is exposed by the camera service.
 
-The transport excludes upstream HTTP/MQTT signaling, examples and usrsctp. CivetWeb excludes SSL, CGI, file serving, SSI and caching. FFmpeg remains an external process used only for requested snapshots.
+The transport excludes upstream HTTP/MQTT signaling, examples and usrsctp. CivetWeb excludes SSL, CGI, file serving, SSI and caching. Requested snapshots use a separate helper linked to target libavcodec, libavutil and libjpeg-turbo; the FFmpeg executable is a fallback. The Alpine ARMv7 helper is built separately from the static glibc camera binary.
 
 ## SRTP crypto
 

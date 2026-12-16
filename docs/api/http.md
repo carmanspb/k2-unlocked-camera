@@ -11,6 +11,7 @@ See the [API overview](README.md) for origin, stream selection and ownership. HT
 | `GET /api/status` | `200 application/json` | Build, configured profile and current capture/viewer counters. |
 | `GET /api/streams` | `200 application/json` | Source and consumer counts grouped by stream. |
 | `GET /api/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh snapshot. |
+| `GET /api/ai/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh full-frame snapshot resized to 640×360 for AI consumers. |
 | `POST /api/webrtc?src=chamber` | `201 application/sdp` | SDP answer and session `Location`. |
 | `DELETE /api/webrtc/<id>` | `204` | Release an HTTP-created session. |
 | `OPTIONS <path>` | `204` | CORS preflight response. |
@@ -42,6 +43,7 @@ Feature support does not mean a relay is configured or selected. Supply session 
 | `revision` | String | Build revision; development builds can carry a dirty suffix. |
 | `srtp_backend` | String | `openssl` or `portable` |
 | `viewers` | Integer | Reserved WebRTC sessions plus playing RTSP consumers. |
+| `max_viewers` | Integer | Configured shared viewer limit. Snapshot requests use separate workers. |
 | `capture_active` | Boolean | Whether the shared source is open. |
 | `frames` | Integer | Captured frame counter for this process lifetime; resets on restart. |
 | `width`, `height`, `fps` | Integer | Configured capture dimensions and frame rate. |
@@ -52,9 +54,11 @@ A viewer count above zero does not prove ICE, DTLS or decoding completed. The so
 
 ## Snapshot
 
-Each request waits for a newly captured frame and decodes the required H.264 group. There is no reused JPEG cache. Two snapshot jobs may run concurrently. Capture wait and decoder execution each have a bounded ten-second deadline.
+Each request waits for a newly captured frame and decodes the required H.264 group. The hardware helper uses the Cedrus decoder and encodes only the last decoded frame when the platform media runtime is available. Repeated AI requests reuse one helper process; it exits after ten seconds idle. The native software helper and then FFmpeg provide fallbacks. There is no reused JPEG cache. Two snapshot jobs may run concurrently, although AI requests share one hardware helper. Capture wait and decoder execution each have a bounded ten-second deadline.
 
-`503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve one of the four viewer slots.
+The AI route waits for a newly captured frame, like the full-resolution route. It resizes the decoded full view to 640×360 before JPEG encoding, with no crop. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360.
+
+`503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve viewer slots.
 
 ## HTTP SDP session
 

@@ -15,7 +15,7 @@ Project code is licensed under GPL-3.0-only. Dependencies retain their original 
 
 Mbed TLS framework scripts are build tools under the licenses in their pinned trees. Crypto sources also carry file-specific attribution, including Everest and p256-m; retain those source headers. Any release packaging must carry the notices for the exact compiled dependency set and any linked runtime libraries.
 
-FFmpeg is an external snapshot decoder, invoked only on request. It is not bundled by this repository. Its build-specific license and notices remain applicable when it is packaged by the distribution.
+The software snapshot helper dynamically links FFmpeg's libavcodec/libavutil and libjpeg-turbo's libjpeg on the target. The hardware snapshot helper dynamically links GStreamer. The service can also invoke the external FFmpeg executable as a fallback. These libraries and executable are supplied by the target system, rather than bundled in this repository. Their build-specific licenses and notices remain applicable when packaged by the distribution.
 
 Host builds link the system [OpenSSL](https://github.com/openssl/openssl) crypto library through libSRTP by default. OpenSSL 3 is Apache-2.0 licensed; its package's license and notices must accompany distributions that bundle it. Target OpenSSL is optional for cross-builds.
 

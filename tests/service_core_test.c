@@ -97,17 +97,37 @@ static int test_cache(void) {
 static int test_config(void) {
   ServiceConfig c;
   char* args[] = {"camera"};
-  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 &&
+  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 && c.max_viewers == 6 &&
         !strcmp(c.device, "/dev/video0"));
   char path[] = "/tmp/k2-camera-config-XXXXXX";
   int fd = mkstemp(path);
   CHECK(fd >= 0);
-  const char* json = "{\"fps\":30,\"width\":1280,\"height\":720,\"max_viewers\":4}";
+  const char* json = "{\"fps\":30,\"width\":1280,\"height\":720,\"max_viewers\":6}";
   CHECK(write(fd, json, strlen(json)) == (ssize_t)strlen(json));
   close(fd);
   char* load[] = {"camera", "-c", path};
-  CHECK(!config_load(&c, 3, load) && c.fps == 30 && c.height == 720);
+  CHECK(!config_load(&c, 3, load) && c.fps == 30 && c.height == 720 && c.max_viewers == 6);
   FILE* f = fopen(path, "w");
+  CHECK(f);
+  fputs("{\"fps\":31}", f);
+  fclose(f);
+  CHECK(config_load(&c, 3, load) < 0);
+  f = fopen(path, "w");
+  CHECK(f);
+  fputs("{\"max_viewers\":7}", f);
+  fclose(f);
+  CHECK(config_load(&c, 3, load) < 0);
+  f = fopen(path, "w");
+  CHECK(f);
+  fputs("{\"ice_port\":65531,\"max_viewers\":4}", f);
+  fclose(f);
+  CHECK(!config_load(&c, 3, load));
+  f = fopen(path, "w");
+  CHECK(f);
+  fputs("{\"ice_port\":65531,\"max_viewers\":6}", f);
+  fclose(f);
+  CHECK(config_load(&c, 3, load) < 0);
+  f = fopen(path, "w");
   CHECK(f);
   fputs("{\"ice_address\":\"192.0.2.123\"}", f);
   fclose(f);

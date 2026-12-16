@@ -35,7 +35,7 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
                        .height = 1080,
                        .fps = 15,
                        .ice_port = 8555,
-                       .max_viewers = 4};
+                       .max_viewers = 6};
   const char* file = NULL;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--help")) {
@@ -85,9 +85,9 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
             string_value(o, "ffmpeg", c->ffmpeg, sizeof(c->ffmpeg)) ||
             number_value(o, "width", &c->width, 16, 4096) ||
             number_value(o, "height", &c->height, 16, 4096) ||
-            number_value(o, "fps", &c->fps, 1, 60) ||
-            number_value(o, "ice_port", &c->ice_port, 1024, 65531) ||
-            number_value(o, "max_viewers", &c->max_viewers, 1, 4);
+            number_value(o, "fps", &c->fps, 1, 30) ||
+            number_value(o, "ice_port", &c->ice_port, 1024, 65535) ||
+            number_value(o, "max_viewers", &c->max_viewers, 1, 6);
   cJSON_Delete(o);
-  return bad ? -1 : 0;
+  return bad || c->ice_port + c->max_viewers - 1 > 65535 ? -1 : 0;
 }

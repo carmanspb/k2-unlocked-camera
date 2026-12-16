@@ -10,14 +10,18 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 | --- | --- | --- |
 | `listen` | String, `0.0.0.0:1984` | HTTP/WebSocket listener. The wildcard default accepts connections on current IPv4 interfaces, including after an address change. |
 | `rtsp_listen` | String, `127.0.0.1:8554` | RTSP listener. An empty string disables RTSP. |
-| `ice_port` | Integer, `8555` | First of four WebRTC UDP ports; range 1024–65531. The default range is 8555–8558. |
+| `ice_port` | Integer, `8555` | First WebRTC UDP port; range 1024–65535, with room for `max_viewers` consecutive ports. The default range is 8555–8560. |
 | `device` | String, `/dev/video0` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
 
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
 | `height` | Integer, `1080` | Requested height in pixels; 16–4096. |
-| `fps` | Integer, `15` | Requested frames per second; 1–60. |
-| `max_viewers` | Integer, `4` | Shared limit, 1–4, for reserved WebRTC sessions and playing RTSP consumers. |
-| `ffmpeg` | String, `ffmpeg` | Snapshot decoder executable, resolved through PATH or an explicit path. |
+| `fps` | Integer, `15` | Requested frames per second; 1–30. |
+| `max_viewers` | Integer, `6` | Shared limit, 1–6, for reserved WebRTC sessions and playing RTSP consumers. Snapshot requests use separate workers. When full, WebSocket signaling reports the exact count and limit. |
+| `ffmpeg` | String, `ffmpeg` | Fallback snapshot decoder executable, resolved through PATH or an explicit path. |
+
+The packaged service uses `/usr/lib/k2-unlocked/camera/k2-camera-snapshot` for JPEG conversion. If that helper is unavailable or fails, it uses the configured `ffmpeg` executable. Both paths return a fresh JPEG from the same H.264 capture source.
+
+The camera package supplies `K2Plus.json` at 1920×1080 and `K2Pro.json` at 1280×720, both at 15 FPS. K2 application settings obtains the factory model from K2 System and installs the matching file as `k2-unlocked-services/camera.json`. The camera service reads that file at startup; it does not need to read the factory identity itself. Existing camera settings remain in place until a camera package settings update replaces them, with the previous settings backed up by K2 application settings.
 
 The K2 Unlocked package config and examples use `/dev/k2-chamber-camera`. The
 Alpine image creates this link for the CREALITY CAM USB capture node, so its
