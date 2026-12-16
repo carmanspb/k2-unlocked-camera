@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#define _GNU_SOURCE
 #include <errno.h>
 #include <gst/gst.h>
 #include <poll.h>
@@ -6,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 typedef struct {
@@ -52,77 +54,76 @@ static int transfer(int fd, void* data, size_t size, int writing, int timeout_ms
 
 static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected, int ai,
                            uint8_t** output, size_t* output_size) {
+  int input_fd = memfd_create("k2-camera-h264", MFD_CLOEXEC);
+  int output_fd = memfd_create("k2-camera-jpeg", MFD_CLOEXEC);
+  if (input_fd < 0 || output_fd < 0 || transfer(input_fd, (void*)input, size, 1, 10000) ||
+      lseek(input_fd, 0, SEEK_SET) < 0) {
+    if (input_fd >= 0) close(input_fd);
+    if (output_fd >= 0) close(output_fd);
+    return -1;
+  }
   const char* decoder = getenv("K2_CAMERA_GST_DECODER");
   if (!decoder || !*decoder) decoder = "v4l2slh264dec";
-  if (strcmp(decoder, "v4l2slh264dec") && strcmp(decoder, "avdec_h264")) return -1;
+  if (strcmp(decoder, "v4l2slh264dec") && strcmp(decoder, "avdec_h264")) {
+    close(input_fd);
+    close(output_fd);
+    return -1;
+  }
   const char* output_path = ai ? "video/x-raw,format=NV12 ! videoscale ! "
                                  "video/x-raw,format=NV12,width=640,height=360 ! "
                                : "videoconvert ! video/x-raw,format=I420 ! ";
   const char* software_conversion = ai && !strcmp(decoder, "avdec_h264") ? "videoconvert ! " : "";
   char pipeline_text[512];
   snprintf(pipeline_text, sizeof(pipeline_text),
-           "appsrc name=input format=bytes is-live=false ! h264parse ! "
+           "fdsrc fd=%d blocksize=65536 ! h264parse ! "
            "video/x-h264,stream-format=byte-stream,alignment=au ! %s ! identity name=gate ! "
-           "%s%sjpegenc quality=80 ! appsink name=output sync=false wait-on-eos=false",
-           decoder, software_conversion, output_path);
+           "%s%sjpegenc quality=80 ! fdsink fd=%d sync=false",
+           input_fd, decoder, software_conversion, output_path, output_fd);
   GError* error = NULL;
   GstElement* pipeline = gst_parse_launch(pipeline_text, &error);
   if (error) g_error_free(error);
-  if (!pipeline) return -1;
-  GstElement *src = gst_bin_get_by_name(GST_BIN(pipeline), "input"),
-             *sink = gst_bin_get_by_name(GST_BIN(pipeline), "output"),
-             *gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate");
+  if (!pipeline) {
+    close(input_fd);
+    close(output_fd);
+    return -1;
+  }
+  GstElement* gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate");
   GstPad* pad = gate ? gst_element_get_static_pad(gate, "src") : NULL;
   GstBus* bus = gst_element_get_bus(pipeline);
   SnapshotFrame snapshot = {.expected = expected};
   int ok = 0;
-  if (src && sink && pad &&
+  if (pad &&
       gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
                         keep_newest, &snapshot, NULL) &&
       gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) {
-    GstBuffer* buffer = gst_buffer_new_allocate(NULL, size, NULL);
-    if (buffer) {
-      gst_buffer_fill(buffer, 0, input, size);
-      GstFlowReturn flow = GST_FLOW_ERROR;
-      g_signal_emit_by_name(src, "push-buffer", buffer, &flow);
-      gst_buffer_unref(buffer);
-      if (flow == GST_FLOW_OK) {
-        g_signal_emit_by_name(src, "end-of-stream", &flow);
-        GstMessage* message =
-            gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
-        if (message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS && snapshot.forwarded &&
-            snapshot.frames == expected) {
-          GstSample* sample = NULL;
-          g_signal_emit_by_name(sink, "try-pull-sample", GST_SECOND, &sample);
-          if (sample) {
-            GstMapInfo map;
-            GstBuffer* image = gst_sample_get_buffer(sample);
-            if (image && gst_buffer_map(image, &map, GST_MAP_READ)) {
-              if (map.size > 4 && map.data[0] == 0xff && map.data[1] == 0xd8) {
-                *output = malloc(map.size);
-                if (*output) {
-                  memcpy(*output, map.data, map.size);
-                  *output_size = map.size;
-                  ok = 1;
-                }
-              }
-              gst_buffer_unmap(image, &map);
-            }
-            gst_sample_unref(sample);
-          }
+    GstMessage* message =
+        gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    if (message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS && snapshot.forwarded &&
+        snapshot.frames == expected) {
+      off_t length = lseek(output_fd, 0, SEEK_END);
+      if (length > 4 && length <= 1024 * 1024 && lseek(output_fd, 0, SEEK_SET) >= 0) {
+        *output = malloc((size_t)length);
+        if (*output && !transfer(output_fd, *output, (size_t)length, 0, 10000) &&
+            (*output)[0] == 0xff && (*output)[1] == 0xd8) {
+          *output_size = (size_t)length;
+          ok = 1;
         }
-        if (message) gst_message_unref(message);
+        if (!ok) {
+          free(*output);
+          *output = NULL;
+        }
       }
     }
+    if (message) gst_message_unref(message);
   }
   gst_element_set_state(pipeline, GST_STATE_NULL);
   if (snapshot.latest) gst_buffer_unref(snapshot.latest);
   if (bus) gst_object_unref(bus);
   if (pad) gst_object_unref(pad);
   if (gate) gst_object_unref(gate);
-  if (src) gst_object_unref(src);
-  if (sink) gst_object_unref(sink);
   gst_object_unref(pipeline);
+  close(input_fd);
+  close(output_fd);
   return ok ? 0 : -1;
 }
 

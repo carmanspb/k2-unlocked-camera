@@ -29,7 +29,7 @@ static void worker_stop(void) {
   if (ai_worker.input >= 0) close(ai_worker.input);
   if (ai_worker.output >= 0) close(ai_worker.output);
   if (ai_worker.pid > 0) {
-    kill(ai_worker.pid, SIGTERM);
+    kill(ai_worker.pid, SIGKILL);
     while (waitpid(ai_worker.pid, NULL, 0) < 0 && errno == EINTR) {
     }
   }
