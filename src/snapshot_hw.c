@@ -54,11 +54,7 @@ static int transfer(int fd, void* data, size_t size, int writing, int timeout_ms
 
 static const char* conversion_path(int ai) {
   if (!ai) return "videoconvert ! video/x-raw,format=I420 ! ";
-  const char* scale_method = getenv("K2_CAMERA_GST_SCALE_METHOD");
-  if (scale_method && !strcmp(scale_method, "nearest"))
-    return "video/x-raw,format=NV12 ! videoscale method=nearest-neighbour ! "
-           "video/x-raw,format=NV12,width=640,height=360 ! ";
-  return "video/x-raw,format=NV12 ! videoscale ! "
+  return "video/x-raw,format=NV12 ! videoscale method=nearest-neighbour ! "
          "video/x-raw,format=NV12,width=640,height=360 ! ";
 }
 
