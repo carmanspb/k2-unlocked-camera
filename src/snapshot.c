@@ -25,6 +25,29 @@ typedef struct {
 static SnapshotWorker ai_worker = {.input = -1, .output = -1};
 static pthread_mutex_t ai_worker_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+static void* worker_reap(void* data) {
+  pid_t pid = *(pid_t*)data;
+  free(data);
+  for (;;) {
+    struct timespec delay = {.tv_sec = 1};
+    nanosleep(&delay, NULL);
+    pthread_mutex_lock(&ai_worker_mutex);
+    if (ai_worker.pid != pid) {
+      pthread_mutex_unlock(&ai_worker_mutex);
+      return NULL;
+    }
+    pid_t result = waitpid(pid, NULL, WNOHANG);
+    if (result == pid || (result < 0 && errno == ECHILD)) {
+      close(ai_worker.input);
+      close(ai_worker.output);
+      ai_worker = (SnapshotWorker){.input = -1, .output = -1};
+      pthread_mutex_unlock(&ai_worker_mutex);
+      return NULL;
+    }
+    pthread_mutex_unlock(&ai_worker_mutex);
+  }
+}
+
 static void worker_stop(void) {
   if (ai_worker.input >= 0) close(ai_worker.input);
   if (ai_worker.output >= 0) close(ai_worker.output);
@@ -65,6 +88,19 @@ static int worker_start(const char* exe) {
   fcntl(input[1], F_SETFL, O_NONBLOCK);
   fcntl(output[0], F_SETFL, O_NONBLOCK);
   ai_worker = (SnapshotWorker){.pid = pid, .input = input[1], .output = output[0]};
+  pid_t* reaper_pid = malloc(sizeof(*reaper_pid));
+  pthread_t reaper;
+  if (!reaper_pid) {
+    worker_stop();
+    return -1;
+  }
+  *reaper_pid = pid;
+  if (pthread_create(&reaper, NULL, worker_reap, reaper_pid)) {
+    free(reaper_pid);
+    worker_stop();
+    return -1;
+  }
+  pthread_detach(reaper);
   return 0;
 }
 
