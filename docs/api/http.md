@@ -12,6 +12,7 @@ See the [API overview](README.md) for origin, stream selection and ownership. HT
 | `GET /api/streams` | `200 application/json` | Source and consumer counts grouped by stream. |
 | `GET /api/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh snapshot. |
 | `GET /api/ai/frame.jpeg?src=chamber` | `200 image/jpeg` | Fresh full-frame snapshot resized to 640×360 for AI consumers. |
+| `GET /api/ai/frame.nv12?src=chamber` | `200 application/octet-stream` | Fresh 640×360 NV12 frame for local AI consumers. |
 | `POST /api/webrtc?src=chamber` | `201 application/sdp` | SDP answer and session `Location`. |
 | `DELETE /api/webrtc/<id>` | `204` | Release an HTTP-created session. |
 | `OPTIONS <path>` | `204` | CORS preflight response. |
@@ -54,9 +55,11 @@ A viewer count above zero does not prove ICE, DTLS or decoding completed. The so
 
 ## Snapshot
 
-Each request waits for a newly captured frame and decodes the required H.264 group. The hardware helper uses the Cedrus decoder and encodes only the last decoded frame when the platform media runtime is available. Repeated AI requests reuse one helper process; it exits after ten seconds idle. The native software helper and then FFmpeg provide fallbacks. There is no reused JPEG cache. Two snapshot jobs may run concurrently, although AI requests share one hardware helper. Capture wait and decoder execution each have a bounded ten-second deadline.
+Each request waits for a newly captured frame. The persistent hardware helper decodes the required H.264 group once to full-resolution NV12. It activates only the requested output branches: full-resolution JPEG, 640×360 NV12, or both when those requests share a captured group. In the paired case it sends the AI frame as soon as scaling finishes, while JPEG encoding continues. The helper exits after ten seconds idle. The native software helper and then FFmpeg provide JPEG fallbacks. A regular JPEG request can wait behind one active regular request for up to three seconds; a second queued regular request receives `503`. This leaves capacity for AI requests. Capture wait and decoder execution each have a bounded ten-second deadline.
 
 The AI route waits for a newly captured frame, like the full-resolution route. It resizes the decoded full view to 640×360 before JPEG encoding, with no crop. It supports 1920×1080 K2 Plus and 1280×720 K2 Pro input; other configured dimensions are also resized to 640×360.
+
+The NV12 route uses the same fresh-frame selection and resize, then returns 345,600 bytes: a 640×360 Y plane followed by an interleaved UV plane with 4:2:0 subsampling. It requires the native GStreamer snapshot helper and returns `503` if that helper is unavailable. The JPEG routes retain their software fallback.
 
 `503` means workers are occupied, capture is unavailable or snapshot decoding failed. Snapshot requests do not reserve viewer slots.
 
