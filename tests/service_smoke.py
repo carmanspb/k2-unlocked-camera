@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import os
 import pathlib
 import random
 import socket
@@ -96,28 +97,28 @@ def main():
                 with direct.open(f"http://127.0.0.2:{http}/api/status", timeout=3) as response:
                     assert json.load(response)["implementation"] == "native"
                 assert not status()["capture_active"]
-                assert status()["max_viewers"] == 6
+                assert status()["max_viewers"] == 3
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)
                     assert capabilities["version"] == 1 and capabilities["answerer"]
                     assert not capabilities["offerer"] and capabilities["local_turn"] and capabilities["ice_config_version"] == 1
                 with contextlib.ExitStack() as slots:
-                    for _ in range(6):
+                    for _ in range(3):
                         viewer = slots.enter_context(
                             socket.create_connection(("127.0.0.1", http), timeout=5)
                         )
                         viewer.sendall(WEBSOCKET_UPGRADE)
                         assert b" 101 " in viewer.recv(4096)
-                    wait(lambda: status()["viewers"] == 6, "six reserved viewers")
+                    wait(lambda: status()["viewers"] == 3, "three reserved viewers")
                     with socket.create_connection(("127.0.0.1", http), timeout=5) as rejected:
                         rejected.sendall(WEBSOCKET_UPGRADE)
                         reply = rejected.recv(4096)
-                        while b"6 of 6 slots in use" not in reply:
+                        while b"3 of 3 slots in use" not in reply:
                             more = rejected.recv(4096)
                             assert more, reply
                             reply += more
                         assert b" 101 " in reply and b'"type":"error"' in reply
-                    assert status()["viewers"] == 6
+                    assert status()["viewers"] == 3
                 wait(lambda: status()["viewers"] == 0, "viewer slot release")
                 # An idle signaling connection must expire without retaining a worker.
                 with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:
@@ -140,6 +141,11 @@ def main():
                         "stream=width,height", "-of", "csv=p=0", "pipe:0"
                     ], input=image, capture_output=True, timeout=10, check=True).stdout.strip()
                     assert dimensions == b"640,360"
+                if os.getenv("K2_CAMERA_SNAPSHOT_HW_HELPER"):
+                    with request("api/ai/frame.nv12?src=chamber") as response:
+                        frame = response.read()
+                        assert response.headers["Content-Type"] == "application/octet-stream"
+                        assert len(frame) == 640 * 360 * 3 // 2
                 wait(lambda: not status()["capture_active"], "snapshot capture release")
                 try:
                     request("api/webrtc?src=chamber", b"invalid SDP", "POST")
@@ -175,7 +181,7 @@ def main():
                                             "username": "fixture-user", "credential": "fixture-password"}]
                         }))
                         subprocess.run(["node", str(browser), "--url", base, "--bridge", "--ice-config", str(ice_config),
-                                        "--relay-only", "--hold-seconds", "6", "--clients", "4"], check=True, timeout=60)
+                                        "--relay-only", "--hold-seconds", "6", "--clients", "3"], check=True, timeout=60)
                         wait(lambda: not status()["viewers"] and not status()["capture_active"], "relay capture release")
                         invalid = json.loads(ice_config.read_text())
                         invalid["iceServers"][0]["credential"] = "incorrect-fixture-password"
@@ -187,7 +193,7 @@ def main():
                         relay.communicate("\n", timeout=15)
                         if relay.returncode:
                             raise RuntimeError("TURN fixture failed")
-                    subprocess.run(["node", str(browser), "--url", base, "--hold-seconds", "3", "--clients", "4"], check=True, timeout=60)
+                    subprocess.run(["node", str(browser), "--url", base, "--hold-seconds", "3", "--clients", "3"], check=True, timeout=60)
                     wait(lambda: not status()["viewers"] and not status()["capture_active"], "rate-check capture release")
                 print(json.dumps({"native": True, "idle_capture_released": True,
                                   "fresh_snapshot": True, "rtsp_decode": True,
