@@ -2,7 +2,7 @@
 
 The camera service owns capture, H.264 passthrough, snapshots, ICE, DTLS-SRTP and media delivery. The Creality bridge translates Creality signaling envelopes and owns its authenticated cloud connection. Media packets travel between the camera service and the viewer, without passing through the bridge process.
 
-One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is six viewers, including playing RTSP consumers. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
+One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is three viewers, including Creality Cloud sessions and playing RTSP consumers. The camera device and snapshot requests do not consume viewer slots. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
 
 ## Discover capabilities
 
@@ -109,6 +109,6 @@ The bridge should close its camera connection when the remote viewer disconnects
 
 ## Verification
 
-Run the generated-video suite from the [developer guide](../development/README.md). Its `--bridge` browser mode exercises session identity/state, direct and bridge-controlled viewers sharing one producer, explicit close, signaling loss with the remote peer still open, and replacement sessions while other viewers continue decoding. The suite also forces four viewers through a private loopback TURN fixture and rejects incorrect relay credentials. `ice-transport-test 550` observes normal allocation renewal using low-traffic bidirectional fixture data. These are camera API checks; actual desktop and cloud clients establish Creality interoperability during integration.
+Run the generated-video suite from the [developer guide](../development/README.md). Its `--bridge` browser mode exercises session identity/state, direct and bridge-controlled viewers sharing one producer, explicit close, signaling loss with the remote peer still open, and replacement sessions while other viewers continue decoding. The suite also forces three viewers through a private loopback TURN fixture and rejects incorrect relay credentials. `ice-transport-test 550` observes normal allocation renewal using low-traffic bidirectional fixture data. These are camera API checks; actual desktop and cloud clients establish Creality interoperability during integration.
 
-For performance comparisons, hold profile and viewer counts constant, record idle and one/four-viewer camera CPU, and keep profiling disabled. Integration measurements also record bridge CPU and the combined total for direct, Creality LAN and cloud viewers.
+For performance comparisons, hold profile and viewer counts constant, record idle and one/three-viewer camera CPU, and keep profiling disabled. Integration measurements also record bridge CPU and the combined total for direct, Creality LAN and cloud viewers.

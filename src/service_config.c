@@ -35,7 +35,7 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
                        .height = 1080,
                        .fps = 15,
                        .ice_port = 8555,
-                       .max_viewers = 6};
+                       .max_viewers = 3};
   const char* file = NULL;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--help")) {
@@ -87,7 +87,7 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
             number_value(o, "height", &c->height, 16, 4096) ||
             number_value(o, "fps", &c->fps, 1, 30) ||
             number_value(o, "ice_port", &c->ice_port, 1024, 65535) ||
-            number_value(o, "max_viewers", &c->max_viewers, 1, 6);
+            number_value(o, "max_viewers", &c->max_viewers, 1, 3);
   cJSON_Delete(o);
   return bad || c->ice_port + c->max_viewers - 1 > 65535 ? -1 : 0;
 }
