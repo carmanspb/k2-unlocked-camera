@@ -9,30 +9,32 @@ timelapses, and Print Watch requests 640 × 360 NV12 frames for local inference.
 
 ## Media pipeline
 
-The service opens one V4L2 camera source when a viewer or snapshot needs it.
-The camera supplies H.264, which the service passes to WebRTC and local RTSP
-viewers without video transcoding. Up to six viewers share the source;
-snapshots do not use viewer slots. The Creality Bridge handles Creality
-signaling, while the Camera service owns the media session and delivery.
+One on-demand V4L2 source supplies H.264 to live viewers and fresh snapshots:
 
-Each snapshot waits for a fresh captured H.264 group. The persistent GStreamer
-helper decodes it once to a full-resolution NV12 frame, then activates the
-requested output:
+```mermaid
+flowchart LR
+    Camera[Chamber camera] --> H264[H.264 capture]
+    H264 --> Live[WebRTC / RTSP<br/>no video decode or encode]
+    H264 --> Fresh[Fresh snapshot group]
+    Fresh --> Decode[Hardware H.264 decode<br/>Cedrus through GStreamer]
+    Decode --> NV12[Full-resolution NV12]
+    NV12 --> AI[Software resize<br/>640 × 360 NV12 for Print Watch]
+    NV12 --> JPEG[Software JPEG encode<br/>timelapse / previews]
+    Fresh -. JPEG fallback .-> Software[Software H.264 decode<br/>libavcodec / FFmpeg]
+    Software --> JPEG
+```
 
-- **Timelapse and previews:** Encode a full-resolution JPEG.
-- **Print Watch:** Resize the full view to 640 × 360 NV12, preserving the moving bed.
-- **Requests pending for the same capture:** Produce both outputs from one
-  decoded frame and return the AI frame while JPEG encoding continues.
+Up to three WebRTC or RTSP sessions share live capture. Fluidd, Mainsail, and
+Creality Cloud playback each use a viewer slot; the camera device, AI frames,
+and JPEG snapshots do not. When AI and JPEG requests are pending for the same
+capture, they share the hardware decode, and the AI frame returns first.
+Creality Bridge handles signaling; Camera owns media delivery.
 
-The helper uses the platform's hardware H.264 decoder when available. JPEG
-requests can fall back to the software snapshot helper or FFmpeg; the NV12
-endpoint requires the GStreamer helper. Capture and decoding stop when no
-viewer or snapshot needs them. The packaged profiles select 1920 × 1080 for
-K2 Plus and 1280 × 720 for K2 Pro, both at 15 FPS.
-
-See [camera service architecture](docs/development/architecture.md) for
-ownership and lifecycle details, and [snapshot API behavior](docs/api/http.md#snapshot)
-for output formats and failure responses.
+The NV12 route requires the GStreamer helper and platform hardware decoder.
+JPEG requests can fall back to software decoding and encoding. Packaged profiles
+use 1920 × 1080 for K2 Plus and 1280 × 720 for K2 Pro, both at 15 FPS. See the
+[architecture](docs/development/architecture.md) and [snapshot API](docs/api/http.md#snapshot)
+for lifecycle, formats, and error behavior.
 
 ## Documentation
 

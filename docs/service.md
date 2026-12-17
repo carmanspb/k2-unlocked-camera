@@ -6,7 +6,7 @@ Build the service with the [developer guide](development/README.md). Copy a [con
 ./build/release/k2-camera -c local/camera.json
 ```
 
-Defaults are 1080p / 15 FPS and six viewers. See [configuration](configuration.md) for every field and the LAN template.
+Defaults are 1080p / 15 FPS and three viewers. See [configuration](configuration.md) for every field and the LAN template.
 
 ## Camera URLs
 
