@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import os
 import pathlib
 import random
 import socket
@@ -140,6 +141,11 @@ def main():
                         "stream=width,height", "-of", "csv=p=0", "pipe:0"
                     ], input=image, capture_output=True, timeout=10, check=True).stdout.strip()
                     assert dimensions == b"640,360"
+                if os.getenv("K2_CAMERA_SNAPSHOT_HW_HELPER"):
+                    with request("api/ai/frame.nv12?src=chamber") as response:
+                        frame = response.read()
+                        assert response.headers["Content-Type"] == "application/octet-stream"
+                        assert len(frame) == 640 * 360 * 3 // 2
                 wait(lambda: not status()["capture_active"], "snapshot capture release")
                 try:
                     request("api/webrtc?src=chamber", b"invalid SDP", "POST")

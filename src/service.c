@@ -56,13 +56,21 @@ static struct {
   pthread_mutex_t mutex;
   pthread_cond_t frame;
   Viewer peers[MAX_PEERS];
-  unsigned next_id, snapshot_jobs;
+  unsigned next_id, snapshot_jobs, pending_full, pending_ai, queued_full;
   CameraSource source;
   H264Cache cache;
   RtspServer rtsp;
   int capturing, wakeup[2];
   uint64_t generation, errors, retry, last_keyframe_request;
 } g;
+static struct {
+  pthread_mutex_t mutex;
+  pthread_cond_t ready;
+  uint64_t generation;
+  int busy, failed;
+  uint8_t *ai, *jpeg;
+  size_t ai_size, jpeg_size;
+} snapshot_result = {.mutex = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER};
 static _Atomic int stopped;
 static void wake_loop(void) {
   char byte = 1;
@@ -260,13 +268,158 @@ static const char player[] =
     "Reconnecting…';retry=setTimeout(start,2000);};}"
     "start();window.addEventListener('pagehide',()=>{ws.onclose=null;ws.close();pc.close();});</"
     "script></body></html>";
-static int snapshot_request(struct mg_connection* c, int ai) {
+typedef struct {
+  uint64_t generation;
+  uint8_t* h264;
+  size_t size;
+  unsigned frames;
+} PairTask;
+
+static void publish_ai(const uint8_t* frame, size_t size, void* data) {
+  uint64_t generation = *(const uint64_t*)data;
+  pthread_mutex_lock(&snapshot_result.mutex);
+  if (snapshot_result.generation == generation && snapshot_result.busy) {
+    snapshot_result.ai = malloc(size);
+    if (snapshot_result.ai) {
+      memcpy(snapshot_result.ai, frame, size);
+      snapshot_result.ai_size = size;
+    } else
+      snapshot_result.failed = 1;
+    pthread_cond_broadcast(&snapshot_result.ready);
+  }
+  pthread_mutex_unlock(&snapshot_result.mutex);
+}
+
+static void* process_pair(void* data) {
+  PairTask* task = data;
+  uint8_t* jpeg = NULL;
+  size_t jpeg_size = 0;
+  int result = snapshot_pair(task->h264, task->size, task->frames, publish_ai, &task->generation,
+                             &jpeg, &jpeg_size);
+  pthread_mutex_lock(&snapshot_result.mutex);
+  if (snapshot_result.generation == task->generation) {
+    snapshot_result.jpeg = jpeg;
+    snapshot_result.jpeg_size = jpeg_size;
+    snapshot_result.failed |= result != 0;
+    snapshot_result.busy = 0;
+    pthread_cond_broadcast(&snapshot_result.ready);
+  } else
+    free(jpeg);
+  pthread_mutex_unlock(&snapshot_result.mutex);
+  free(task->h264);
+  free(task);
+  return NULL;
+}
+
+static int shared_snapshot(uint64_t generation, const uint8_t* h264, size_t size, unsigned frames,
+                           int mode, int pair, uint8_t** image, size_t* image_size) {
+  for (;;) {
+    pthread_mutex_lock(&snapshot_result.mutex);
+    uint8_t* cached = mode == 2 ? snapshot_result.ai : snapshot_result.jpeg;
+    size_t cached_size = mode == 2 ? snapshot_result.ai_size : snapshot_result.jpeg_size;
+    if (snapshot_result.generation == generation && cached) {
+      *image = malloc(cached_size);
+      if (*image) {
+        memcpy(*image, cached, cached_size);
+        *image_size = cached_size;
+      }
+      pthread_mutex_unlock(&snapshot_result.mutex);
+      return *image ? 0 : -1;
+    }
+    if (snapshot_result.busy) {
+      pthread_cond_wait(&snapshot_result.ready, &snapshot_result.mutex);
+      pthread_mutex_unlock(&snapshot_result.mutex);
+      continue;
+    }
+    if (snapshot_result.generation == generation && snapshot_result.failed) {
+      pthread_mutex_unlock(&snapshot_result.mutex);
+      return mode == 2 ? snapshot_nv12(h264, size, frames, image, image_size)
+                       : snapshot_jpeg(g.config.ffmpeg, h264, size, frames, 0, image, image_size);
+    }
+    free(snapshot_result.ai);
+    free(snapshot_result.jpeg);
+    snapshot_result.ai = snapshot_result.jpeg = NULL;
+    snapshot_result.ai_size = snapshot_result.jpeg_size = 0;
+    snapshot_result.generation = generation;
+    snapshot_result.busy = 1;
+    snapshot_result.failed = 0;
+    pthread_mutex_unlock(&snapshot_result.mutex);
+    if (pair) {
+      PairTask* task = malloc(sizeof(*task));
+      if (task) {
+        task->h264 = malloc(size);
+        if (task->h264) {
+          memcpy(task->h264, h264, size);
+          task->generation = generation;
+          task->size = size;
+          task->frames = frames;
+          pthread_t thread;
+          if (!pthread_create(&thread, NULL, process_pair, task)) {
+            pthread_detach(thread);
+            continue;
+          }
+          free(task->h264);
+        }
+        free(task);
+      }
+    } else {
+      uint8_t* result = NULL;
+      size_t result_size = 0;
+      int status =
+          mode == 2 ? snapshot_nv12(h264, size, frames, &result, &result_size)
+                    : snapshot_jpeg(g.config.ffmpeg, h264, size, frames, 0, &result, &result_size);
+      pthread_mutex_lock(&snapshot_result.mutex);
+      if (!status) {
+        if (mode == 2) {
+          snapshot_result.ai = result;
+          snapshot_result.ai_size = result_size;
+        } else {
+          snapshot_result.jpeg = result;
+          snapshot_result.jpeg_size = result_size;
+        }
+      } else
+        snapshot_result.failed = 1;
+      snapshot_result.busy = 0;
+      pthread_cond_broadcast(&snapshot_result.ready);
+      pthread_mutex_unlock(&snapshot_result.mutex);
+      if (status) return -1;
+      continue;
+    }
+    pthread_mutex_lock(&snapshot_result.mutex);
+    snapshot_result.failed = 1;
+    snapshot_result.busy = 0;
+    pthread_cond_broadcast(&snapshot_result.ready);
+    pthread_mutex_unlock(&snapshot_result.mutex);
+  }
+}
+
+static int snapshot_request(struct mg_connection* c, int mode) {
   pthread_mutex_lock(&g.mutex);
+  if (mode == 0 && g.pending_full) {
+    if (g.queued_full) {
+      pthread_mutex_unlock(&g.mutex);
+      return error_response(c, 503, "Regular snapshot queue full");
+    }
+    g.queued_full++;
+    struct timespec queue_until;
+    clock_gettime(CLOCK_MONOTONIC, &queue_until);
+    queue_until.tv_sec += 3;
+    int queued = 0;
+    while (!stopped && g.pending_full && !queued)
+      queued = pthread_cond_timedwait(&g.frame, &g.mutex, &queue_until);
+    g.queued_full--;
+    if (stopped || queued) {
+      pthread_mutex_unlock(&g.mutex);
+      return error_response(c, 503, "Regular snapshot queue timed out");
+    }
+  }
   if (g.snapshot_jobs >= 2) {
     pthread_mutex_unlock(&g.mutex);
     return error_response(c, 503, "Snapshot workers busy");
   }
   g.snapshot_jobs++;
+  if (mode == 0) g.pending_full++;
+  if (mode == 2) g.pending_ai++;
   uint64_t generation = g.generation, errors = g.errors;
   wake_loop();
   struct timespec until;
@@ -278,25 +431,36 @@ static int snapshot_request(struct mg_connection* c, int ai) {
   uint8_t* h264 = NULL;
   size_t size = 0;
   unsigned frames = 0;
+  uint64_t ready_generation = 0;
+  int pair = 0;
   if (!stopped && g.errors == errors && g.generation > generation && g.cache.frames) {
+    ready_generation = g.generation;
     size = g.cache.size;
     frames = g.cache.frames;
     h264 = malloc(size);
     if (h264) memcpy(h264, g.cache.data, size);
+    pair = g.pending_full && g.pending_ai;
   }
   pthread_mutex_unlock(&g.mutex);
-  uint8_t* jpeg = NULL;
-  size_t jpeg_size = 0;
+  uint8_t* image = NULL;
+  size_t image_size = 0;
   int success =
-      h264 && snapshot_jpeg(g.config.ffmpeg, h264, size, frames, ai, &jpeg, &jpeg_size) == 0;
+      h264 &&
+      (mode == 0 || mode == 2
+           ? shared_snapshot(ready_generation, h264, size, frames, mode, pair, &image, &image_size)
+           : snapshot_jpeg(g.config.ffmpeg, h264, size, frames, mode, &image, &image_size)) == 0;
   free(h264);
   pthread_mutex_lock(&g.mutex);
   g.snapshot_jobs--;
+  if (mode == 0) g.pending_full--;
+  if (mode == 2) g.pending_ai--;
+  pthread_cond_broadcast(&g.frame);
   pthread_mutex_unlock(&g.mutex);
   wake_loop();
-  int status = success ? response(c, 200, "image/jpeg", jpeg, jpeg_size, NULL)
+  int status = success ? response(c, 200, mode == 2 ? "application/octet-stream" : "image/jpeg",
+                                  image, image_size, NULL)
                        : error_response(c, 503, "Snapshot unavailable");
-  free(jpeg);
+  free(image);
   return status;
 }
 static int request(struct mg_connection* c, void* data) {
@@ -311,6 +475,7 @@ static int request(struct mg_connection* c, void* data) {
       return response(c, 200, "text/html; charset=utf-8", player, strlen(player), NULL);
     if (!strcmp(uri, "/api/frame.jpeg")) return snapshot_request(c, 0);
     if (!strcmp(uri, "/api/ai/frame.jpeg")) return snapshot_request(c, 1);
+    if (!strcmp(uri, "/api/ai/frame.nv12")) return snapshot_request(c, 2);
     if (!strcmp(uri, "/api/capabilities")) {
       const char* json =
           "{\"version\":1,\"stream\":\"chamber\",\"signaling\":\"/api/ws\","
