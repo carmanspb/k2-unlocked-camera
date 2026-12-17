@@ -35,9 +35,10 @@ cmake --build --preset host --parallel 2
 ctest --preset host
 python3 tests/service_smoke.py --binary build/host/k2-camera --browser
 K2_CAMERA_SNAPSHOT_HELPER="$PWD/build/host/k2-camera-snapshot" python3 tests/service_smoke.py --binary build/host/k2-camera --browser
+K2_CAMERA_SNAPSHOT_HW_HELPER="$PWD/build/host/k2-camera-snapshot-hw" K2_CAMERA_GST_DECODER=avdec_h264 python3 tests/service_smoke.py --binary build/host/k2-camera --browser
 ```
 
-The browser suite uses generated multislice H.264 and temporary local listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets. The network checks simulate multiple interfaces and DHCP replacement; `network-refresh` verifies that the same running service produces new SDP candidates after a simulated address change, without capturing video.
+The browser suite uses generated multislice H.264 and temporary local listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. The hardware-helper run uses software H.264 decoding on the host to test the same GStreamer output branches and NV12 response contract. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets. The network checks simulate multiple interfaces and DHCP replacement; `network-refresh` verifies that the same running service produces new SDP candidates after a simulated address change, without capturing video.
 
 Check formatting:
 
@@ -73,12 +74,12 @@ cmake --preset armv7
 cmake --build --preset armv7 --parallel 2
 ```
 
-The service artifacts are `build/release/k2-camera` and `build/armv7/k2-camera`. The candidate payload action separately compiles the Alpine ARMv7 snapshot helper and includes it as `runtime/k2-camera-snapshot`. Cross-compilation does not execute target tests. The ARM preset links the service statically and defaults to portable SRTP crypto; see [target crypto configuration](dependencies.md#srtp-crypto).
+The service artifacts are `build/release/k2-camera` and `build/armv7/k2-camera`. The CI workflow separately compiles both Alpine ARMv7 snapshot helpers: `k2-camera-snapshot` uses libavcodec and libjpeg-turbo, while `k2-camera-snapshot-hw` uses GStreamer. The packaged hardware helper needs the platform media runtime; see [snapshot pipeline design](architecture.md#snapshot-pipeline). Cross-compilation does not execute target tests. The ARM preset links the service statically and defaults to portable SRTP crypto; see [target crypto configuration](dependencies.md#srtp-crypto).
 
 K2 Unlocked owns firmware assembly and release packaging. Supply the selected binary, a configuration template, application/third-party notices and the corresponding covered source required by dependency licenses. Do not ship developer fixtures, private configuration, logs or build caches. `dist/` and `artifacts/` are ignored staging locations, not source directories. A release profile does not install, register or start a service.
 
 ## CI
 
-`build (host)` uses the host preset, runs CTest, formatting and generated-video browser checks. `build (armv7)` uses the ARM preset and cross-builds the service. Both verify that submodule checkouts remain unchanged. Their check names stay stable for branch protection.
+`build (host)` uses the host preset, runs CTest, formatting and generated-video browser checks, including the GStreamer helper with `avdec_h264`. `build (armv7)` uses the ARM preset, cross-builds the service, and builds both Alpine snapshot helpers. Both verify that submodule checkouts remain unchanged. Their check names stay stable for branch protection.
 
 See [architecture](architecture.md), [dependencies and patches](dependencies.md), [prototype interface](prototype.md), and the shared [contribution guide](../../CONTRIBUTING.md).

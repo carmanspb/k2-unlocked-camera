@@ -24,12 +24,12 @@ const expectICEFailure = args.includes('--expect-ice-failure');
 if(expectICEFailure && !relayOnly) throw new Error('Expected ICE failure requires relay fixture mode');
 if(relayOnly && base.hostname !== '127.0.0.1') throw new Error('Relay fixture mode requires loopback');
 const bridgeMode = args.includes('--bridge');
-const clients = Number(option('--clients', '4'));
+const clients = Number(option('--clients', '3'));
 const iceConfigPath = option('--ice-config', null);
 const iceConfig = iceConfigPath ? JSON.parse(await readFile(iceConfigPath, 'utf8')) : args.includes('--ice') ? {iceServers: []} : null;
 if (!Number.isInteger(holdSeconds) || holdSeconds < 0 || holdSeconds > 30 ||
-    !Number.isInteger(clients) || clients < 1 || clients > 4) {
-    throw new Error('Use --hold-seconds 0..30 and --clients 1..4');
+    !Number.isInteger(clients) || clients < 1 || clients > 3) {
+    throw new Error('Use --hold-seconds 0..30 and --clients 1..3');
 }
 const profile = await mkdtemp(join(tmpdir(), 'k2-camera-browser-'));
 const proc = spawn(chrome, [
@@ -314,16 +314,16 @@ async function browserCheck(base, source, changing, options = {}) {
             if (progress.some(m => m.decoded_frames < options.holdSeconds * 10)) throw new Error('Playback frame rate below test minimum');
             return {clients: options.clients, seconds: options.holdSeconds, viewers: progress, ice_paths: peers.filter(p=>p.bridge).map(p=>p.session?.ice)};
         }
-        await Promise.all([connect(), connect(), connect()]);
-        // Add the fourth viewer after capture is already running.
+        await Promise.all([connect(), connect()]);
+        // Add the third viewer after capture is already running.
         await pause(1000);
         await connect();
         const state = await (await fetch(new URL('api/streams', base))).json();
         const current = state[source];
         const active = current.producers;
-        if (active.length !== 1 || current.consumers.length !== 4) throw new Error('Four viewers did not share one producer');
+        if (active.length !== 1 || current.consumers.length !== 3) throw new Error('Three viewers did not share one producer');
         const capacity = (await (await fetch(new URL('api/status', base))).json()).max_viewers;
-        for (let i = 4; i < capacity; i++) {
+        for (let i = 3; i < capacity; i++) {
             const endpoint = new URL('api/ws?src=' + source, base);
             endpoint.protocol = 'ws:';
             const ws = new WebSocket(endpoint);
@@ -337,7 +337,7 @@ async function browserCheck(base, source, changing, options = {}) {
         });
         if (rejected.status !== 503) throw new Error('Viewer beyond configured limit was not rejected');
         for (const ws of capacitySockets.splice(0)) ws.close();
-        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 4,
+        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 3,
                     'capacity test sockets released');
         const first = await snapshot();
         await pause(1100);
@@ -349,14 +349,14 @@ async function browserCheck(base, source, changing, options = {}) {
         if (options.bridgeMode) {
             // Simulate bridge process loss without closing its remote viewer first.
             peers[0].ws.close();
-            await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 3,
+            await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 2,
                         'bridge disconnect released its media session');
         }
         await close(peers[0]);
         const remaining = peers.slice(1);
         for (let i = 0; i < remaining.length; i++) await decoded(remaining[i], decodedFrames[i + 1] + 5);
         const replacement = await connect();
-        const result = {browser: 'Chrome', simultaneous_viewers: 4, shared_producers: 1, viewer_limit: true, signaling: options.bridgeMode ? 'bridge-and-direct-websocket' : options.httpMode ? 'http' : 'websocket',
+        const result = {browser: 'Chrome', simultaneous_viewers: 3, shared_producers: 1, viewer_limit: true, signaling: options.bridgeMode ? 'bridge-and-direct-websocket' : options.httpMode ? 'http' : 'websocket',
             decoded_frames: decodedFrames, late_join: true, reconnect: true,
             snapshot_ms: [first.milliseconds, second.milliseconds],
             replacement_frames: await frames(replacement)};

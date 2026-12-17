@@ -61,21 +61,38 @@ with tempfile.TemporaryDirectory(prefix="k2-snapshot-helper-") as folder:
             "stream=width,height", "-of", "csv=p=0", "pipe:0"
         ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
         assert dimensions == b"640,360", (width, height, dimensions)
+        if pathlib.Path(sys.argv[1]).name.endswith("-hw"):
+            nv12 = subprocess.run([sys.argv[1], "15", "nv12"], input=source.read_bytes(),
+                                  capture_output=True, timeout=20, check=True).stdout
+            assert len(nv12) == 640 * 360 * 3 // 2
 
     if pathlib.Path(sys.argv[1]).name.endswith("-hw"):
         server = subprocess.Popen([sys.argv[1], "--server"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            for clip in (*sources, *reversed(sources)):
-                server.stdin.write(struct.pack("=III", len(clip), 15, 1) + clip)
+            for index, clip in enumerate((*sources, *reversed(sources))):
+                mode = (0, 2, 3, 1)[index]
+                server.stdin.write(struct.pack("=III", len(clip), 15, mode) + clip)
                 server.stdin.flush()
                 length = struct.unpack("=I", server.stdout.read(4))[0]
                 image = server.stdout.read(length)
-                dimensions = subprocess.run([
-                    "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
-                    "stream=width,height", "-of", "csv=p=0", "pipe:0"
-                ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
-                assert dimensions == b"640,360", dimensions
+                if mode in (2, 3):
+                    assert length == 640 * 360 * 3 // 2
+                else:
+                    dimensions = subprocess.run([
+                        "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
+                        "stream=width,height", "-of", "csv=p=0", "pipe:0"
+                    ], input=image, capture_output=True, timeout=20, check=True).stdout.strip()
+                    assert dimensions == (b"640,360" if mode == 1 else
+                                          (b"1280,720" if index == 0 else b"1920,1080")), dimensions
+                if mode == 3:
+                    jpeg_length = struct.unpack("=I", server.stdout.read(4))[0]
+                    jpeg = server.stdout.read(jpeg_length)
+                    dimensions = subprocess.run([
+                        "ffprobe", "-v", "error", "-f", "mjpeg", "-show_entries",
+                        "stream=width,height", "-of", "csv=p=0", "pipe:0"
+                    ], input=jpeg, capture_output=True, timeout=20, check=True).stdout.strip()
+                    assert dimensions == b"1920,1080", dimensions
         finally:
             server.terminate()
             server.wait(timeout=5)
