@@ -12,14 +12,13 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 | `rtsp_listen` | String, `127.0.0.1:8554` | RTSP listener. An empty string disables RTSP. |
 | `ice_port` | Integer, `8555` | First WebRTC UDP port; range 1024–65535, with room for `max_viewers` consecutive ports. The default range is 8555–8560. |
 | `device` | String, `/dev/video0` | V4L2 capture device or persistent device symlink. It must supply native H.264. |
-
 | `width` | Integer, `1920` | Requested width in pixels; 16–4096. |
 | `height` | Integer, `1080` | Requested height in pixels; 16–4096. |
 | `fps` | Integer, `15` | Requested frames per second; 1–30. |
 | `max_viewers` | Integer, `6` | Shared limit, 1–6, for reserved WebRTC sessions and playing RTSP consumers. Snapshot requests use separate workers. When full, WebSocket signaling reports the exact count and limit. |
 | `ffmpeg` | String, `ffmpeg` | Fallback snapshot decoder executable, resolved through PATH or an explicit path. |
 
-The packaged service uses `/usr/lib/k2-unlocked/camera/k2-camera-snapshot` for JPEG conversion. If that helper is unavailable or fails, it uses the configured `ffmpeg` executable. Both paths return a fresh JPEG from the same H.264 capture source.
+The packaged service prefers the GStreamer hardware snapshot helper for JPEG and 640 × 360 NV12 output. JPEG requests can fall back to `/usr/lib/k2-unlocked/camera/k2-camera-snapshot`, then to the configured `ffmpeg` executable. The NV12 route requires the GStreamer helper. All paths select a fresh frame from the same H.264 capture source.
 
 The camera package supplies `K2Plus.json` at 1920×1080 and `K2Pro.json` at 1280×720, both at 15 FPS. K2 application settings obtains the factory model from K2 System and installs the matching file as `k2-unlocked-services/camera.json`. The camera service reads that file at startup; it does not need to read the factory identity itself. Existing camera settings remain in place until a camera package settings update replaces them, with the previous settings backed up by K2 application settings.
 
@@ -37,7 +36,7 @@ The driver must accept the requested H.264 format, dimensions and frame interval
 
 ## Local and LAN operation
 
-The loopback template limits HTTP signaling to the same host. The LAN template listens on `0.0.0.0`, so it needs no fixed address. HTTP carries signaling; the four UDP ports carry WebRTC traffic.
+The loopback template limits HTTP signaling to the same host. The LAN template listens on `0.0.0.0`, so it needs no fixed address. HTTP carries signaling; the configured UDP port range carries WebRTC traffic.
 
 WebRTC binds UDP sockets to all IPv4 interfaces. Every new session discovers the currently active IPv4 addresses and advertises them as host candidates. Local signaling connections also receive a loopback candidate. Nothing caches or saves the discovered addresses between sessions. After a DHCP change, reconnecting viewers receive fresh candidates without restarting the service; an established session may need to reconnect.
 

@@ -12,19 +12,20 @@ Defaults are 1080p / 15 FPS and six viewers. See [configuration](configuration.m
 
 These URLs assume the client and service run on the same host. From another device, replace `localhost` with the service host's current LAN address.
 
-On a K2 Unlocked printer, the camera listens on loopback and nginx exposes it under `/webcam/`. For example, use `http://<printer-ip>/webcam/api/ai/frame.jpeg?src=chamber` for AI snapshots. The unprefixed `/api/` path belongs to Moonraker.
+On a K2 Unlocked printer, the camera listens on loopback and nginx exposes it under `/webcam/`. Print Watch uses `http://<printer-ip>/webcam/api/ai/frame.nv12?src=chamber`; other JPEG consumers can use `/webcam/api/ai/frame.jpeg?src=chamber`. The unprefixed `/api/` path belongs to Moonraker.
 
 | Consumer | URL |
 | --- | --- |
 | Live player / Fluidd or Mainsail stream | `http://localhost:1984/stream.html?src=chamber` |
 | JPEG snapshot / timelapse | `http://localhost:1984/api/frame.jpeg?src=chamber` |
 | 640×360 JPEG for AI | `http://localhost:1984/api/ai/frame.jpeg?src=chamber` |
+| 640×360 NV12 for Print Watch | `http://localhost:1984/api/ai/frame.nv12?src=chamber` |
 | Service status | `http://localhost:1984/api/status` |
 | Optional RTSP over TCP | `rtsp://localhost:8554/chamber` |
 
 In Fluidd or Mainsail, select **WebRTC (go2rtc)** and use the stream and snapshot URLs above. Those clients negotiate through `/api/ws?src=chamber`. Camera entries belong to Moonraker/interface configuration; this service does not modify them.
 
-The service exposes one stream, `chamber`. One capture and encoded source serve all viewers. Snapshots wait for a fresh captured frame and decode its H.264 group outside the live transport loop. On a kernel with Cedrus support, the GStreamer helper decodes the group with `v4l2slh264dec`, retains its last decoded frame, then converts and encodes that single frame as JPEG. Repeated 640×360 AI requests reuse one helper process, avoiding GStreamer initialization on every request; the helper exits after ten seconds without work. The 640×360 route uses nearest-neighbor scaling on the selected NV12 frame before JPEG encoding; the full-size route keeps the I420 conversion used by its faster encoder path. If the hardware helper is unavailable or fails, the libavcodec/libjpeg-turbo helper handles the request; FFmpeg remains the final fallback. The hardware path needs the media runtime from platform PR #131. Snapshots are suitable for layer-triggered timelapses; JPEG output is not reused between requests.
+The service exposes one stream, `chamber`. One capture and encoded source serve all viewers. Snapshots wait for a fresh captured frame and decode its H.264 group outside the live transport loop. The persistent GStreamer helper selects the last decoded full-resolution NV12 frame. It resizes that frame for the NV12 AI route, encodes a full-resolution JPEG for the regular snapshot route, or produces both when both requests are pending for the same capture. The AI frame is returned before JPEG encoding finishes. Unused output branches remain inactive, and the helper exits after ten seconds without work. JPEG routes can fall back to the libavcodec/libjpeg-turbo helper and then FFmpeg; the NV12 route requires GStreamer. Hardware decoding needs a platform media runtime with `v4l2slh264dec`. See [snapshot pipeline design](development/architecture.md#snapshot-pipeline) for branch behavior and queueing.
 
 The AI snapshot route returns a newly captured full camera view at 640×360, preserving the moving bed in both K2 Plus and K2 Pro views.
 
