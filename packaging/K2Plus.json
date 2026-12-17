@@ -6,6 +6,6 @@
   "width": 1920,
   "height": 1080,
   "fps": 15,
-  "max_viewers": 6,
+  "max_viewers": 3,
   "ffmpeg": "/usr/bin/ffmpeg"
 }
