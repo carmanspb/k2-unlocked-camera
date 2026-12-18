@@ -8,6 +8,7 @@ description="K2 Unlocked camera"
 : "${camera_config:=/mnt/UDISK/.k2-unlocked/printer_data/config/k2-unlocked-services/camera.json}"
 : "${camera_snapshot_helper:=/usr/lib/k2-unlocked/camera/k2-camera-snapshot}"
 : "${camera_snapshot_hw_helper:=/usr/lib/k2-unlocked/camera/k2-camera-snapshot-hw}"
+export K2_CAMERA_KEYFRAME_SOCKET=/run/k2-unlocked/camera/keyframe.sock
 export K2_CAMERA_SNAPSHOT_HELPER="$camera_snapshot_helper"
 export K2_CAMERA_SNAPSHOT_HW_HELPER="$camera_snapshot_hw_helper"
 
@@ -30,6 +31,8 @@ depend() {
 }
 
 start_pre() {
+    checkpath --directory --owner camera:moonraker --mode 2750 /run/k2-unlocked/camera || return 1
+    chmod 2750 /run/k2-unlocked/camera || return 1
     if ! mountpoint -q /mnt/UDISK; then
         eerror "Mount persistent storage at /mnt/UDISK before starting the camera."
         return 1
