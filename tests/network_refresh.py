@@ -15,9 +15,9 @@ with tempfile.TemporaryDirectory(prefix='k2-network-refresh-') as directory:
     root = pathlib.Path(directory)
     address = root / 'address.txt'
     address.write_text('192.0.2.10\n')
-    config = root / 'camera.json'
+    config = root / 'camera.cfg'
     http = port()
-    config.write_text(json.dumps({'listen': f'0.0.0.0:{http}', 'rtsp_listen': '', 'ice_port': udp_ports()}))
+    config.write_text(f"[camera]\nlisten = 0.0.0.0:{http}\nrtsp_listen =\nice_port = {udp_ports()}\n")
     preload = [str(fixture.resolve())]
     # AddressSanitizer must precede an injected fixture when using the asan preset.
     dependencies = subprocess.check_output(['ldd', str(binary.resolve())], text=True)
