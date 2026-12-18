@@ -89,6 +89,7 @@ def main():
         log = root / "service.log"
         with log.open("w") as output:
             proc = subprocess.Popen([str(binary), "-c", str(config), "--fixture", str(fixture)],
+                                    env=dict(os.environ, K2_CAMERA_KEYFRAME_SOCKET=str(root / "idr.sock")),
                                     stdout=subprocess.DEVNULL, stderr=output)
             try:
                 wait(lambda: status()["implementation"] == "native", "startup")
@@ -97,6 +98,17 @@ def main():
                 with direct.open(f"http://127.0.0.2:{http}/api/status", timeout=3) as response:
                     assert json.load(response)["implementation"] == "native"
                 assert not status()["capture_active"]
+                with socket.socket(socket.AF_UNIX) as recorder:
+                    recorder.settimeout(7)
+                    recorder.connect(str(root / "idr.sock"))
+                    with recorder.makefile("rb") as stream:
+                        size = int.from_bytes(stream.read(4), "big")
+                        frame = stream.read(size)
+                        assert 0 < size == len(frame) and not stream.read(1)
+                    result = subprocess.check_output(["ffprobe", "-v", "error", "-f", "h264",
+                        "-show_entries", "frame=key_frame", "-of", "json", "-"], input=frame)
+                    assert [f["key_frame"] for f in json.loads(result)["frames"]] == [1]
+                wait(lambda: not status()["capture_active"], "keyframe capture release")
                 assert status()["max_viewers"] == 3
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)
