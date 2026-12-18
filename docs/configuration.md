@@ -1,8 +1,15 @@
 # Configuration reference
 
-Run `k2-camera -c <CONFIG.json>`. Without `-c`, built-in defaults apply. The configuration is a JSON object of at most 8192 bytes. Omitted fields keep their defaults; unknown or duplicate fields, invalid types and out-of-range numbers are rejected. Changes take effect after restarting the service.
+Run `k2-camera -c <CONFIG.cfg>`. Without `-c`, built-in defaults apply.
+Restart the service after editing the file.
 
-Copy a [configuration template](../examples/) to `local/camera.json`. Keep device identifiers and real network settings in that ignored directory.
+Use one `[camera]` section and one unquoted `key = value` per line.
+Lines starting with `#` or `;` are comments. Leave `rtsp_listen =` empty
+to disable RTSP. Omitted fields keep their defaults. The parser rejects
+unknown or duplicate keys, invalid numbers and files larger than 8192 bytes.
+The service ignores old JSON settings.
+
+Copy a [configuration template](../examples/) to `local/camera.cfg`. Keep device identifiers and real network settings in that ignored directory.
 
 ## Fields
 
@@ -20,11 +27,11 @@ Copy a [configuration template](../examples/) to `local/camera.json`. Keep devic
 
 The packaged service prefers the GStreamer hardware snapshot helper for JPEG and 640 × 360 NV12 output. JPEG requests can fall back to `/usr/lib/k2-unlocked/camera/k2-camera-snapshot`, then to the configured `ffmpeg` executable. The NV12 route requires the GStreamer helper. All paths select a fresh frame from the same H.264 capture source.
 
-The camera package supplies `K2Plus.json` at 1920×1080 and `K2Pro.json` at 1280×720, both at 15 FPS. K2 application settings obtains the factory model from K2 System and installs the matching file as `k2-unlocked-services/camera.json`. The camera service reads that file at startup; it does not need to read the factory identity itself. Existing camera settings remain in place until a camera package settings update replaces them, with the previous settings backed up by K2 application settings.
+The camera package supplies `K2Plus.cfg` at 1920×1080 and `K2Pro.cfg` at 1280×720, both at 15 FPS. K2 application settings obtains the factory model from K2 System and installs the matching file as `k2-unlocked-services/camera.cfg`. The camera service reads that file at startup; it does not need to read the factory identity itself. Existing camera settings remain in place until a camera package settings update replaces them, with the previous settings backed up by K2 application settings.
 
 The K2 Unlocked package config and examples use `/dev/k2-chamber-camera`. The
 Alpine image creates this link for the CREALITY CAM USB capture node, so its
-`/dev/videoN` number can change without editing `camera.json`. The built-in
+`/dev/videoN` number can change without editing `camera.cfg`. The built-in
 default remains `/dev/video0` for standalone service use. Existing installed
 camera configs retain their chosen device path; change their `device` field
 after installing the matching Platform image. To roll back to an older image,
@@ -56,7 +63,7 @@ Configured sessions support active IPv4 ICE, STUN and UDP TURN. TURN over TCP/TL
 
 | Option | Behavior |
 | --- | --- |
-| `-c <CONFIG.json>` | Load a configuration file. |
+| `-c <CONFIG.cfg>` | Load a configuration file. |
 | `--help` | Print usage and exit. |
 | `--fixture <ANNEXB.h264>` | Developer-only generated H.264 input, paced at the configured frame rate. |
 
