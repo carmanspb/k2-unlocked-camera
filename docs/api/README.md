@@ -19,3 +19,13 @@ All viewers share the configured capture profile and encoded source. Each WebRTC
 The service answers H.264 SDP offers using packetization mode 1. It rejects unsupported media sections in the answer and supplies no audio or data channel. Existing go2rtc-style clients can omit ICE configuration and use the passive LAN path. Configured WebSocket sessions support full IPv4 ICE, STUN and UDP TURN. HTTP SDP sessions do not provide the WebSocket ICE-configuration/trickle interface.
 
 Use capability discovery rather than assuming a transport feature from the build revision. Service-generated offers and TURN over TCP/TLS are not supported. See [configuration](../configuration.md) for listener exposure and port settings.
+
+### Local timelapse input
+
+OpenRC sets `K2_CAMERA_KEYFRAME_SOCKET` to
+`/run/k2-unlocked/camera/keyframe.sock` (camera owner, moonraker group).
+A local stream connection requests the next IDR access unit, including SPS
+and PPS. Read a four-byte big-endian length followed by exactly that many
+Annex B bytes, at most 2 MiB. Discard incomplete reads. The server waits up
+to five seconds for a fresh IDR, then closes. It never starts a decoder or
+reserves a viewer. Unset the variable to disable this optional listener.
