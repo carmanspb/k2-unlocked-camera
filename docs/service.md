@@ -1,9 +1,9 @@
 # Running the camera service
 
-Build the service with the [developer guide](development/README.md). Copy a [configuration template](../examples/) to `local/camera.json`, select a native H.264 mode, and start:
+Build the service with the [developer guide](development/README.md). Copy a [configuration template](../examples/) to `local/camera.cfg`, select a native H.264 mode, and start:
 
 ```sh
-./build/release/k2-camera -c local/camera.json
+./build/release/k2-camera -c local/camera.cfg
 ```
 
 Defaults are 1080p / 15 FPS and three viewers. See [configuration](configuration.md) for every field and the LAN template.

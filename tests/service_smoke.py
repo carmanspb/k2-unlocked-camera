@@ -58,12 +58,9 @@ def main():
             "aud=1:repeat-headers=1:slices=4:keyint=15", "-f", "h264", str(fixture)
         ], check=True, timeout=30)
         http, rtsp = port(), port()
-        config = root / "camera.json"
-        config.write_text(json.dumps({
-            "listen": f"0.0.0.0:{http}", "rtsp_listen": f"127.0.0.1:{rtsp}",
-            "ice_port": udp_ports(),
-            "width": 1280, "height": 720, "fps": 15
-        }))
+        config = root / "camera.cfg"
+        config.write_text(f"[camera]\nlisten = 0.0.0.0:{http}\nrtsp_listen = 127.0.0.1:{rtsp}\n"
+                          f"ice_port = {udp_ports()}\nwidth = 1280\nheight = 720\nfps = 15\n")
         base = f"http://127.0.0.1:{http}/"
 
         def request(path, data=None, method=None):
