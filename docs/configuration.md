@@ -61,3 +61,4 @@ Configured sessions support active IPv4 ICE, STUN and UDP TURN. TURN over TCP/TL
 | `--fixture <ANNEXB.h264>` | Developer-only generated H.264 input, paced at the configured frame rate. |
 
 The prototype is a separate optional executable with its own [interface](development/prototype.md).
+OpenRC configures the optional [local keyframe socket](api/README.md#local-timelapse-input) for the timelapse service.

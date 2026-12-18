@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -59,6 +61,9 @@ static struct {
   unsigned next_id, snapshot_jobs, pending_full, pending_ai, queued_full;
   CameraSource source;
   H264Cache cache;
+  int keyframe_pending;
+  uint8_t* keyframe;
+  size_t keyframe_size;
   RtspServer rtsp;
   int capturing, wakeup[2];
   uint64_t generation, errors, retry, last_keyframe_request;
@@ -773,9 +778,79 @@ static void websocket_close(const struct mg_connection* c, void* data) {
   free(s);
   mg_set_user_connection_data(c, NULL);
 }
+// The recorder connects once per selected layer. Copy one fresh access unit
+// under the capture lock, then do all potentially blocking writes outside it.
+static void send_keyframe(int client) {
+  struct timespec until;
+  clock_gettime(CLOCK_MONOTONIC, &until);
+  until.tv_sec += 5;
+  pthread_mutex_lock(&g.mutex);
+  uint64_t errors = g.errors;
+  g.keyframe_pending = 1;
+  wake_loop();
+  while (!stopped && errors == g.errors && !g.keyframe) {
+    if (pthread_cond_timedwait(&g.frame, &g.mutex, &until)) break;
+  }
+  uint8_t* frame = g.keyframe;
+  size_t size = g.keyframe_size;
+  g.keyframe = NULL;
+  g.keyframe_pending = 0;
+  pthread_mutex_unlock(&g.mutex);
+  wake_loop();
+  if (!frame) return;
+  struct timeval timeout = {.tv_sec = 2};
+  uint32_t length = htonl(size);
+  if (!setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) &&
+      send(client, &length, sizeof(length), MSG_NOSIGNAL) == sizeof(length)) {
+    for (size_t offset = 0; offset < size;) {
+      ssize_t n = send(client, frame + offset, size - offset, MSG_NOSIGNAL);
+      if (n <= 0) break;
+      offset += (size_t)n;
+    }
+  }
+  free(frame);
+}
+
+static void* keyframe_server(void* arg) {
+  int fd = *(int*)arg;
+  while (!stopped) {
+    int client = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+    if (client < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    send_keyframe(client);
+    close(client);
+  }
+  return NULL;
+}
+
+static int listen_keyframes(const char* path) {
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+  strcpy(addr.sun_path, path);
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (!lstat(path, &st) && S_ISSOCK(st.st_mode)) unlink(path);
+  if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) || chmod(path, 0660) || listen(fd, 1)) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 static void publish_frame(const uint8_t* data, size_t size) {
   int idr = h264_has(data, size, 5);
   h264_cache_push(&g.cache, data, size);
+  if (g.keyframe_pending && !g.keyframe && idr && g.cache.frames == 1 &&
+      h264_has(g.cache.data, g.cache.size, 7) && h264_has(g.cache.data, g.cache.size, 8)) {
+    g.keyframe = malloc(g.cache.size);
+    if (g.keyframe) {
+      memcpy(g.keyframe, g.cache.data, g.cache.size);
+      g.keyframe_size = g.cache.size;
+    }
+  }
   if (h264_has(data, size, 1) || idr) {
     g.generation++;
     pthread_cond_broadcast(&g.frame);
@@ -844,6 +919,17 @@ int main(int argc, char** argv) {
                            websocket_close, NULL);
   uint8_t* frame = malloc(K2_FRAME_MAX);
   if (!frame) stopped = 1;
+  const char* socket_path = getenv("K2_CAMERA_KEYFRAME_SOCKET");
+  int listener = -1;
+  pthread_t recorder;
+  if (socket_path && *socket_path) {
+    listener = listen_keyframes(socket_path);
+    if (listener < 0 || pthread_create(&recorder, NULL, keyframe_server, &listener)) {
+      if (listener >= 0) close(listener);
+      listener = -1;
+      fprintf(stderr, "Timelapse socket unavailable\n");
+    }
+  }
   fprintf(stderr, "Native camera service started (%s)\n", K2_REVISION);
   while (!stopped) {
     struct pollfd fds[16] = {{.fd = g.wakeup[0], .events = POLLIN}};
@@ -907,7 +993,7 @@ int main(int argc, char** argv) {
         }
       }
     unsigned rtsp = rtsp_viewers(&g.rtsp);
-    int need = connected_count() || g.snapshot_jobs || rtsp;
+    int need = connected_count() || g.snapshot_jobs || g.keyframe_pending || rtsp;
     if (need && !g.capturing && now >= g.retry) {
       if (source_open(&g.source, g.config.device, g.config.fixture, g.config.width, g.config.height,
                       g.config.fps) == 0) {
@@ -971,6 +1057,12 @@ int main(int argc, char** argv) {
   source_close(&g.source);
   rtsp_stop(&g.rtsp);
   pthread_mutex_unlock(&g.mutex);
+  if (listener >= 0) {
+    shutdown(listener, SHUT_RDWR);
+    pthread_join(recorder, NULL);
+    close(listener);
+    unlink(socket_path);
+  }
   mg_stop(http);
   mg_exit_library();
   peer_deinit();
