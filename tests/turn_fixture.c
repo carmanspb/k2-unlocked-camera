@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Private loopback-only TURN server for generated-video integration tests.
 #include <juice/juice.h>
 #include <stdio.h>

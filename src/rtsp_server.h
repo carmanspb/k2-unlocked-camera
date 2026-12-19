@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 #ifndef K2_RTSP_SERVER_H
 #define K2_RTSP_SERVER_H
 #include <poll.h>

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Project code is MIT licensed. Dependencies retain their original copyright and license terms. Source notices remain in the pinned dependency tree; copies of the primary license texts are in `licenses/`. Preserve these notices when distributing a binary. These license selections do not relicense upstream files.
+Project code is licensed under GPL-3.0-only. Dependencies retain their original copyright and license terms. Source notices remain in the pinned dependency tree; copies of the primary license texts are in `licenses/`. Preserve these notices when distributing a binary. These license selections do not relicense upstream files.
 
 | Component | Pinned revision | License selection / notice |
 | --- | --- | --- |
@@ -19,4 +19,4 @@ The software snapshot helper dynamically links FFmpeg's libavcodec/libavutil and
 
 Host builds link the system [OpenSSL](https://github.com/openssl/openssl) crypto library through libSRTP by default. OpenSSL 3 is Apache-2.0 licensed; its package's license and notices must accompany distributions that bundle it. Target OpenSSL is optional for cross-builds.
 
-libjuice and the modifications in `cmake/patches/libjuice-relay.patch` remain MPL-2.0 covered. Binary distributions must provide the applicable MPL notices and access to the corresponding covered source and modifications. The surrounding camera application remains MIT licensed; this does not relicense libjuice. The pinned source and build patch are included in this repository's source distribution.
+libjuice and the modifications in `cmake/patches/libjuice-relay.patch` remain MPL-2.0 covered. Binary distributions must provide the applicable MPL notices and access to the corresponding covered source and modifications. The surrounding camera application is licensed under GPL-3.0-only; this does not relicense libjuice. The pinned source and build patch are included in this repository's source distribution.

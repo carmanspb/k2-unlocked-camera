@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // clang-format off
 #include <stddef.h>
 #include <stdio.h>

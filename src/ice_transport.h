@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 #ifndef K2_ICE_TRANSPORT_H
 #define K2_ICE_TRANSPORT_H
 #include <stdint.h>
