@@ -40,6 +40,13 @@ K2_CAMERA_SNAPSHOT_HW_HELPER="$PWD/build/host/k2-camera-snapshot-hw" K2_CAMERA_G
 
 The browser suite uses generated multislice H.264 and temporary local listeners. It checks legacy/full signaling, shared capture, late join, reconnect, fresh snapshots, RTSP, relay selection and incorrect-credential cleanup. The hardware-helper run uses software H.264 decoding on the host to test the same GStreamer output branches and NV12 response contract. It uses no physical camera or internet relay and does not stop an installed service. CTest's relay transport check also opens loopback sockets. The network checks simulate multiple interfaces and DHCP replacement; `network-refresh` verifies that the same running service produces new SDP candidates after a simulated address change, without capturing video.
 
+The smoke test also connects to a temporary keyframe socket, reads a
+length-prefixed H.264 access unit from the fixture, and checks that capture
+goes idle after the request. Use the [architecture](architecture.md) to trace
+capture, live transport, and snapshot processing. See the
+[local timelapse input contract](../api/README.md#local-timelapse-input) for
+recorder integration.
+
 Check formatting:
 
 ```sh

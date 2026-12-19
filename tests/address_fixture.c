@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 #define _DEFAULT_SOURCE
 // Synthetic interface list for the isolated DHCP regression process only.
 #include <arpa/inet.h>

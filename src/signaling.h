@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 #ifndef K2_SIGNALING_H
 #define K2_SIGNALING_H
 #include <stddef.h>

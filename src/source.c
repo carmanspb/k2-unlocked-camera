@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 #define _GNU_SOURCE
 #if defined(__arm__) && !defined(__aarch64__)
 #undef _TIME_BITS
