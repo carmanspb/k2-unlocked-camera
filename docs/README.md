@@ -9,4 +9,3 @@
 | Understand capture and transport ownership | [Architecture](development/architecture.md) |
 | Maintain dependencies, patches and notices | [Dependencies](development/dependencies.md) |
 | Use the optional legacy benchmark | [Prototype](development/prototype.md) |
-| Interpret performance figures | [Benchmark conditions](performance.md) |
