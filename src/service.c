@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -399,10 +400,13 @@ static int shared_snapshot(uint64_t generation, const uint8_t* h264, size_t size
 }
 
 static int snapshot_request(struct mg_connection* c, int mode) {
+  const char* format = mode == 2 ? "ai-nv12" : mode == 1 ? "ai-jpeg" : "jpeg";
+  uint64_t start = monotonic_ms();
   pthread_mutex_lock(&g.mutex);
   if (mode == 0 && g.pending_full) {
     if (g.queued_full) {
       pthread_mutex_unlock(&g.mutex);
+      fprintf(stderr, "Camera snapshot %s failed: queue full\n", format);
       return error_response(c, 503, "Regular snapshot queue full");
     }
     g.queued_full++;
@@ -415,17 +419,21 @@ static int snapshot_request(struct mg_connection* c, int mode) {
     g.queued_full--;
     if (stopped || queued) {
       pthread_mutex_unlock(&g.mutex);
+      fprintf(stderr, "Camera snapshot %s failed: queue %s\n", format,
+              queued ? strerror(queued) : "stopping");
       return error_response(c, 503, "Regular snapshot queue timed out");
     }
   }
   if (g.snapshot_jobs >= 2) {
     pthread_mutex_unlock(&g.mutex);
+    fprintf(stderr, "Camera snapshot %s failed: workers busy\n", format);
     return error_response(c, 503, "Snapshot workers busy");
   }
   g.snapshot_jobs++;
   if (mode == 0) g.pending_full++;
   if (mode == 2) g.pending_ai++;
   uint64_t generation = g.generation, errors = g.errors;
+  int was_capturing = g.capturing;
   wake_loop();
   struct timespec until;
   clock_gettime(CLOCK_MONOTONIC, &until);
@@ -438,15 +446,26 @@ static int snapshot_request(struct mg_connection* c, int mode) {
   unsigned frames = 0;
   uint64_t ready_generation = 0;
   int pair = 0;
+  const char* stage = "decoder";
   if (!stopped && g.errors == errors && g.generation > generation && g.cache.frames) {
     ready_generation = g.generation;
     size = g.cache.size;
     frames = g.cache.frames;
     h264 = malloc(size);
-    if (h264) memcpy(h264, g.cache.data, size);
+    if (h264)
+      memcpy(h264, g.cache.data, size);
+    else
+      stage = "frame allocation";
     pair = g.pending_full && g.pending_ai;
+  } else {
+    stage = stopped              ? "service stopping"
+            : g.errors != errors ? "capture error"
+            : wait == ETIMEDOUT  ? "fresh frame timed out"
+            : wait               ? strerror(wait)
+                                 : "no fresh frame";
   }
   pthread_mutex_unlock(&g.mutex);
+  uint64_t frame_ready = monotonic_ms();
   uint8_t* image = NULL;
   size_t image_size = 0;
   int success =
@@ -455,6 +474,16 @@ static int snapshot_request(struct mg_connection* c, int mode) {
            ? shared_snapshot(ready_generation, h264, size, frames, mode, pair, &image, &image_size)
            : snapshot_jpeg(g.config.ffmpeg, h264, size, frames, mode, &image, &image_size)) == 0;
   free(h264);
+  uint64_t complete = monotonic_ms();
+  // Print Watch normally cancels at 2 s. Log slow successes too, since the
+  // snapshot can finish after the downstream client has already closed.
+  if (!success || (mode == 2 && complete - start >= 2000)) {
+    fprintf(stderr,
+            "Camera snapshot %s %s: capture=%s wait_ms=%" PRIu64 " decode_ms=%" PRIu64
+            " frames=%u h264_bytes=%zu\n",
+            format, success ? "slow" : stage, was_capturing ? "active" : "idle",
+            frame_ready - start, complete - frame_ready, frames, size);
+  }
   pthread_mutex_lock(&g.mutex);
   g.snapshot_jobs--;
   if (mode == 0) g.pending_full--;
@@ -1003,7 +1032,6 @@ int main(int argc, char** argv) {
         g.errors++;
         g.retry = now + 1000;
         pthread_cond_broadcast(&g.frame);
-        fprintf(stderr, "Camera capture unavailable: %s\n", strerror(errno));
       }
     }
     if (!need && g.capturing) {
@@ -1021,7 +1049,10 @@ int main(int argc, char** argv) {
     }
     nfds += rtsp_pollfds(&g.rtsp, fds + nfds, 16 - nfds);
     pthread_mutex_unlock(&g.mutex);
-    if (poll(fds, nfds, timeout) < 0 && errno != EINTR) break;
+    if (poll(fds, nfds, timeout) < 0 && errno != EINTR) {
+      fprintf(stderr, "Camera event loop poll failed: %s\n", strerror(errno));
+      break;
+    }
     char bytes[128];
     while (read(g.wakeup[0], bytes, sizeof(bytes)) > 0) {
     }

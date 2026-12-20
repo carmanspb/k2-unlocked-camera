@@ -31,6 +31,12 @@ static int ctl(int fd, unsigned long op, void* p) {
   } while (r < 0 && errno == EINTR);
   return r;
 }
+static int capture_error(const char* stage) {
+  int error = errno;
+  fprintf(stderr, "Camera capture %s failed: %s (errno=%d)\n", stage, strerror(error), error);
+  errno = error;
+  return -1;
+}
 static size_t nal_start(const uint8_t* p, size_t n, size_t at) {
   for (size_t i = at; i + 3 < n; i++)
     if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) return i + 3;
@@ -61,12 +67,14 @@ int source_open(CameraSource* s, const char* device, const char* fixture, unsign
   s->width = w;
   s->height = h;
   s->fps = fps;
+  const char* stage = "fixture load";
   if (fixture && *fixture) {
     FILE* f = fopen(fixture, "rb");
-    if (!f) return -1;
+    if (!f) return capture_error(stage);
     if (fseek(f, 0, SEEK_END) || ftell(f) <= 0 || ftell(f) > 64 * 1024 * 1024) {
       fclose(f);
-      return -1;
+      errno = EINVAL;
+      return capture_error(stage);
     }
     s->fixture_size = (size_t)ftell(f);
     rewind(f);
@@ -84,7 +92,8 @@ int source_open(CameraSource* s, const char* device, const char* fixture, unsign
     return 0;
   }
   s->fd = open(device, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-  if (s->fd < 0) return -1;
+  if (s->fd < 0) return capture_error("device open");
+  stage = "VIDIOC_S_FMT";
   struct v4l2_format fmt = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE};
   fmt.fmt.pix.width = w;
   fmt.fmt.pix.height = h;
@@ -96,6 +105,7 @@ int source_open(CameraSource* s, const char* device, const char* fixture, unsign
     errno = EINVAL;
     goto fail;
   }
+  stage = "VIDIOC_S_PARM";
   struct v4l2_streamparm parm = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE};
   parm.parm.capture.timeperframe.numerator = 1;
   parm.parm.capture.timeperframe.denominator = fps;
@@ -106,26 +116,36 @@ int source_open(CameraSource* s, const char* device, const char* fixture, unsign
     errno = EINVAL;
     goto fail;
   }
+  stage = "VIDIOC_REQBUFS";
   struct v4l2_requestbuffers rb = {
       .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP, .count = 4};
-  if (ctl(s->fd, VIDIOC_REQBUFS, &rb) < 0 || rb.count < 1) goto fail;
+  if (ctl(s->fd, VIDIOC_REQBUFS, &rb) < 0) goto fail;
+  if (rb.count < 1) {
+    errno = ENOBUFS;
+    goto fail;
+  }
   s->count = rb.count > 4 ? 4 : rb.count;
   for (unsigned i = 0; i < s->count; i++) {
     struct v4l2_buffer b = {
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP, .index = i};
+    stage = "VIDIOC_QUERYBUF";
     if (ctl(s->fd, VIDIOC_QUERYBUF, &b) < 0) goto fail;
     s->buffers[i].size = b.length;
+    stage = "buffer mmap";
     s->buffers[i].data = mmap(NULL, b.length, PROT_READ, MAP_SHARED, s->fd, b.m.offset);
-    if (s->buffers[i].data == MAP_FAILED || ctl(s->fd, VIDIOC_QBUF, &b) < 0) goto fail;
+    if (s->buffers[i].data == MAP_FAILED) goto fail;
+    stage = "initial VIDIOC_QBUF";
+    if (ctl(s->fd, VIDIOC_QBUF, &b) < 0) goto fail;
   }
   enum v4l2_buf_type t = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  stage = "VIDIOC_STREAMON";
   if (ctl(s->fd, VIDIOC_STREAMON, &t) < 0) goto fail;
   return 0;
 fail: {
   int saved = errno;
   source_close(s);
   errno = saved;
-  return -1;
+  return capture_error(stage);
 }
 }
 int source_read(CameraSource* s, uint8_t* out, size_t cap) {
@@ -143,7 +163,7 @@ int source_read(CameraSource* s, uint8_t* out, size_t cap) {
     }
     if (end <= start || end - start > cap) {
       errno = EMSGSIZE;
-      return -1;
+      return capture_error("fixture frame size");
     }
     memcpy(out, s->fixture + start, end - start);
     s->offset = end == s->fixture_size ? 0 : end;
@@ -151,14 +171,19 @@ int source_read(CameraSource* s, uint8_t* out, size_t cap) {
     return (int)(end - start);
   }
   struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP};
-  if (ctl(s->fd, VIDIOC_DQBUF, &b) < 0) return errno == EAGAIN ? 0 : -1;
+  if (ctl(s->fd, VIDIOC_DQBUF, &b) < 0) return errno == EAGAIN ? 0 : capture_error("VIDIOC_DQBUF");
   if (b.index >= s->count || b.bytesused > s->buffers[b.index].size || b.bytesused > cap) {
     errno = EMSGSIZE;
-    return -1;
+    return capture_error("buffer validation");
+  }
+  if ((b.flags & V4L2_BUF_FLAG_ERROR) && !s->reported_buffer_error) {
+    fprintf(stderr, "Camera capture driver flagged a bad buffer: sequence=%u bytes=%u\n",
+            b.sequence, b.bytesused);
+    s->reported_buffer_error = 1;
   }
   size_t n = b.bytesused;
   memcpy(out, s->buffers[b.index].data, n);
-  if (ctl(s->fd, VIDIOC_QBUF, &b) < 0) return -1;
+  if (ctl(s->fd, VIDIOC_QBUF, &b) < 0) return capture_error("VIDIOC_QBUF");
   return (int)n;
 }
 

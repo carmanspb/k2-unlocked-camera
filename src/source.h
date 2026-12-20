@@ -6,6 +6,7 @@
 #define K2_FRAME_MAX (2 * 1024 * 1024)
 typedef struct {
   int fd;
+  int reported_buffer_error;
   unsigned width, height, fps, count;
   struct {
     void* data;
