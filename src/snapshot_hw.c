@@ -58,6 +58,19 @@ static const char* conversion_path(int mode) {
          "video/x-raw,format=NV12,width=640,height=360 ! ";
 }
 
+static void log_pipeline_failure(GstMessage* message, const char* stage, unsigned mode) {
+  GError* error = NULL;
+  if (message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
+    gst_message_parse_error(message, &error, NULL);
+  if (error) {
+    g_printerr("Camera snapshot GStreamer mode=%u %s: %s: %s\n", mode, stage,
+               GST_OBJECT_NAME(GST_MESSAGE_SRC(message)), error->message);
+    g_error_free(error);
+  } else {
+    g_printerr("Camera snapshot GStreamer mode=%u %s\n", mode, stage);
+  }
+}
+
 static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected, int mode,
                            uint8_t** output, size_t* output_size) {
   static GstElement* pipeline;
@@ -93,7 +106,11 @@ static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected,
   if (!pipeline) {
     GError* error = NULL;
     pipeline = gst_parse_launch(pipeline_text, &error);
-    if (error) g_error_free(error);
+    if (error) {
+      g_printerr("Camera snapshot GStreamer mode=%u pipeline creation failed: %s\n", mode,
+                 error->message);
+      g_error_free(error);
+    }
     if (pipeline) pipeline_mode = mode;
   }
   if (!pipeline) {
@@ -143,7 +160,17 @@ static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected,
         }
       }
     }
+    if (!ok) {
+      const char* stage = !message                                         ? "decoder timed out"
+                          : GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR ? "decoder failed"
+                          : snapshot.frames != expected || !snapshot.forwarded
+                              ? "decoder emitted incomplete frame sequence"
+                              : "output validation or read failed";
+      log_pipeline_failure(message, stage, mode);
+    }
     if (message) gst_message_unref(message);
+  } else {
+    log_pipeline_failure(NULL, "pipeline start failed", mode);
   }
   gst_element_set_state(pipeline, GST_STATE_NULL);
   if (probe) gst_pad_remove_probe(pad, probe);
@@ -194,15 +221,18 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
                            uint8_t** output, size_t* output_size, int* ai_sent) {
   static GstElement* pipeline;
   int ok = 0;
+  const char* stage = "input buffer setup failed";
   int input_fd = memfd_create("k2-camera-h264", MFD_CLOEXEC);
   int ai_fd = memfd_create("k2-camera-ai", MFD_CLOEXEC);
   int jpeg_fd = memfd_create("k2-camera-jpeg", MFD_CLOEXEC);
   if (input_fd < 0 || ai_fd < 0 || jpeg_fd < 0 ||
       transfer(input_fd, (void*)input, size, 1, 10000) || lseek(input_fd, 0, SEEK_SET) < 0)
     goto fail;
+  stage = "decoder configuration invalid";
   const char* decoder = getenv("K2_CAMERA_GST_DECODER");
   if (!decoder || !*decoder) decoder = "v4l2slh264dec";
   if (strcmp(decoder, "v4l2slh264dec") && strcmp(decoder, "avdec_h264")) goto fail;
+  stage = "pipeline creation failed";
   if (!pipeline) {
     char description[1024];
     snprintf(description, sizeof(description),
@@ -219,7 +249,11 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
              jpeg_fd);
     GError* error = NULL;
     pipeline = gst_parse_launch(description, &error);
-    if (error) g_error_free(error);
+    if (error) {
+      g_printerr("Camera snapshot GStreamer mode=%u pipeline creation failed: %s\n", mode,
+                 error->message);
+      g_error_free(error);
+    }
     if (!pipeline) goto fail;
   }
   const char* names[] = {"input", "ai_output", "jpeg_output", "gate", "ai_branch", "jpeg_branch"};
@@ -232,6 +266,7 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
   EarlyAI early = {0};
   int ai_enabled = mode == 2 || mode == 3;
   int jpeg_enabled = mode == 0 || mode == 3;
+  stage = "pipeline wiring failed";
   for (unsigned i = 0; i < 6; i++) {
     elements[i] = gst_bin_get_by_name(GST_BIN(pipeline), names[i]);
     if (!elements[i]) goto cleanup;
@@ -255,11 +290,18 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
     probes[3] = gst_pad_add_probe(pads[3], GST_PAD_PROBE_TYPE_BUFFER, send_ai_early, &early, NULL);
   if (!probes[0] || !probes[1] || !probes[2] || (mode == 3 && !probes[3])) goto cleanup;
   bus = gst_element_get_bus(pipeline);
+  stage = "pipeline start failed";
   if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) goto cleanup;
   message = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
   if (!message || GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS || !snapshot.forwarded ||
-      snapshot.frames != expected)
+      snapshot.frames != expected) {
+    stage = !message ? "decoder timed out"
+            : GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR
+                ? "decoder failed"
+                : "decoder emitted incomplete frame sequence";
     goto cleanup;
+  }
+  stage = "output validation or read failed";
   off_t ai_size = lseek(ai_fd, 0, SEEK_END);
   off_t jpeg_size = lseek(jpeg_fd, 0, SEEK_END);
   if ((ai_enabled && ai_size != 640 * 360 * 3 / 2) || (!ai_enabled && ai_size != 0) ||
@@ -278,6 +320,10 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
   }
 cleanup:
   if (ai_sent) *ai_sent = early.sent;
+  if (!ok) {
+    log_pipeline_failure(message, stage, mode);
+    stage = NULL;
+  }
   gst_element_set_state(pipeline, GST_STATE_NULL);
   if (message) gst_message_unref(message);
   if (bus) gst_object_unref(bus);
@@ -294,6 +340,7 @@ cleanup:
     *output_size = 0;
   }
 fail:
+  if (!ok && stage) log_pipeline_failure(NULL, stage, mode);
   if (input_fd >= 0) close(input_fd);
   if (ai_fd >= 0) close(ai_fd);
   if (jpeg_fd >= 0) close(jpeg_fd);
