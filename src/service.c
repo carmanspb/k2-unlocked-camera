@@ -67,7 +67,9 @@ static struct {
   size_t keyframe_size;
   RtspServer rtsp;
   int capturing, wakeup[2];
-  uint64_t generation, errors, retry, last_keyframe_request;
+  uint64_t generation, errors, retry, last_keyframe_request, bad_buffers;
+  uint64_t next_snapshot_log[3];
+  unsigned suppressed_snapshot_logs[3];
 } g;
 static struct {
   pthread_mutex_t mutex;
@@ -434,6 +436,7 @@ static int snapshot_request(struct mg_connection* c, int mode) {
   if (mode == 2) g.pending_ai++;
   uint64_t generation = g.generation, errors = g.errors;
   int was_capturing = g.capturing;
+  uint64_t bad_buffers_at_start = g.bad_buffers;
   wake_loop();
   struct timespec until;
   clock_gettime(CLOCK_MONOTONIC, &until);
@@ -464,6 +467,7 @@ static int snapshot_request(struct mg_connection* c, int mode) {
             : wait               ? strerror(wait)
                                  : "no fresh frame";
   }
+  uint64_t bad_buffers = g.bad_buffers - bad_buffers_at_start;
   pthread_mutex_unlock(&g.mutex);
   uint64_t frame_ready = monotonic_ms();
   uint8_t* image = NULL;
@@ -477,19 +481,30 @@ static int snapshot_request(struct mg_connection* c, int mode) {
   uint64_t complete = monotonic_ms();
   // Print Watch normally cancels at 2 s. Log slow successes too, since the
   // snapshot can finish after the downstream client has already closed.
-  if (!success || (mode == 2 && complete - start >= 2000)) {
-    fprintf(stderr,
-            "Camera snapshot %s %s: capture=%s wait_ms=%" PRIu64 " decode_ms=%" PRIu64
-            " frames=%u h264_bytes=%zu\n",
-            format, success ? "slow" : stage, was_capturing ? "active" : "idle",
-            frame_ready - start, complete - frame_ready, frames, size);
-  }
   pthread_mutex_lock(&g.mutex);
+  int log_snapshot = !success || (mode == 2 && complete - start >= 2000);
+  unsigned suppressed = 0;
+  if (log_snapshot && complete >= g.next_snapshot_log[mode]) {
+    // Count suppressed diagnostics for the next logged request.
+    g.next_snapshot_log[mode] = complete + 10000;
+    suppressed = g.suppressed_snapshot_logs[mode];
+    g.suppressed_snapshot_logs[mode] = 0;
+  } else if (log_snapshot) {
+    g.suppressed_snapshot_logs[mode]++;
+    log_snapshot = 0;
+  }
   g.snapshot_jobs--;
   if (mode == 0) g.pending_full--;
   if (mode == 2) g.pending_ai--;
   pthread_cond_broadcast(&g.frame);
   pthread_mutex_unlock(&g.mutex);
+  if (log_snapshot) {
+    fprintf(stderr,
+            "Camera snapshot %s %s: capture=%s wait_ms=%" PRIu64 " decode_ms=%" PRIu64
+            " input_frames=%u h264_bytes=%zu capture_wait_bad_buffers=%" PRIu64 " suppressed=%u\n",
+            format, success ? "slow" : stage, was_capturing ? "active" : "idle",
+            frame_ready - start, complete - frame_ready, frames, size, bad_buffers, suppressed);
+  }
   wake_loop();
   int status = success ? response(c, 200, mode == 2 ? "application/octet-stream" : "image/jpeg",
                                   image, image_size, NULL)
@@ -1062,7 +1077,9 @@ int main(int argc, char** argv) {
       if (g.peers[i].pc) peer_connection_loop(g.peers[i].pc);
     if (g.capturing) {
       for (int i = 0; i < 4; i++) {
-        int n = source_read(&g.source, frame, K2_FRAME_MAX);
+        int bad_buffer;
+        int n = source_read(&g.source, frame, K2_FRAME_MAX, &bad_buffer);
+        g.bad_buffers += bad_buffer;
         if (n == 0) break;
         if (n < 0) {
           source_close(&g.source);

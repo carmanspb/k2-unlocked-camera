@@ -71,6 +71,25 @@ static void log_pipeline_failure(GstMessage* message, const char* stage, unsigne
   }
 }
 
+// The persistent helper handles one request at a time.
+static void log_incomplete_sequence(unsigned mode, const SnapshotFrame* snapshot, int output_fd) {
+  static gint64 next_log[4];
+  static unsigned suppressed[4];
+  gint64 now = g_get_monotonic_time();
+  if (now < next_log[mode]) {
+    suppressed[mode]++;
+    return;
+  }
+  next_log[mode] = now + 10 * G_USEC_PER_SEC;
+  g_printerr(
+      "Camera snapshot GStreamer mode=%u decoder emitted incomplete frame sequence: "
+      "expected_frames=%u decoded_frames=%u forwarded=%d output_bytes=%" G_GINT64_FORMAT
+      " suppressed=%u\n",
+      mode, snapshot->expected, snapshot->frames, snapshot->forwarded,
+      (gint64)lseek(output_fd, 0, SEEK_END), suppressed[mode]);
+  suppressed[mode] = 0;
+}
+
 static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected, int mode,
                            uint8_t** output, size_t* output_size) {
   static GstElement* pipeline;
@@ -161,12 +180,15 @@ static int snapshot_buffer(const uint8_t* input, size_t size, unsigned expected,
       }
     }
     if (!ok) {
-      const char* stage = !message                                         ? "decoder timed out"
-                          : GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR ? "decoder failed"
-                          : snapshot.frames != expected || !snapshot.forwarded
-                              ? "decoder emitted incomplete frame sequence"
+      const char* stage = !message ? "decoder timed out"
+                          : GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR
+                              ? "decoder failed"
                               : "output validation or read failed";
-      log_pipeline_failure(message, stage, mode);
+      if (message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS &&
+          (snapshot.frames != expected || !snapshot.forwarded))
+        log_incomplete_sequence(mode, &snapshot, output_fd);
+      else
+        log_pipeline_failure(message, stage, mode);
     }
     if (message) gst_message_unref(message);
   } else {
@@ -295,10 +317,12 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
   message = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
   if (!message || GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS || !snapshot.forwarded ||
       snapshot.frames != expected) {
-    stage = !message ? "decoder timed out"
-            : GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR
-                ? "decoder failed"
-                : "decoder emitted incomplete frame sequence";
+    if (message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) {
+      log_incomplete_sequence(mode, &snapshot, mode == 2 || mode == 3 ? ai_fd : jpeg_fd);
+      stage = NULL;
+    } else {
+      stage = message ? "decoder failed" : "decoder timed out";
+    }
     goto cleanup;
   }
   stage = "output validation or read failed";
@@ -320,7 +344,7 @@ static int snapshot_shared(const uint8_t* input, size_t size, unsigned expected,
   }
 cleanup:
   if (ai_sent) *ai_sent = early.sent;
-  if (!ok) {
+  if (!ok && stage) {
     log_pipeline_failure(message, stage, mode);
     stage = NULL;
   }
