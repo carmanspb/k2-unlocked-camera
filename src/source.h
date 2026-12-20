@@ -22,6 +22,6 @@ int source_open(CameraSource*, const char* device, const char* fixture, unsigned
 void source_close(CameraSource*);
 void source_keyframe(CameraSource*);
 // Copies one access unit; zero means not ready, negative means capture error.
-int source_read(CameraSource*, uint8_t*, size_t);
+int source_read(CameraSource*, uint8_t*, size_t, int* bad_buffer);
 int h264_has(const uint8_t*, size_t, unsigned type);
 #endif

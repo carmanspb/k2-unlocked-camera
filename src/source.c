@@ -148,7 +148,8 @@ fail: {
   return capture_error(stage);
 }
 }
-int source_read(CameraSource* s, uint8_t* out, size_t cap) {
+int source_read(CameraSource* s, uint8_t* out, size_t cap, int* bad_buffer) {
+  *bad_buffer = 0;
   if (s->fixture) {
     uint64_t now = monotonic_ms();
     if (now < s->due_ms) return 0;
@@ -172,11 +173,12 @@ int source_read(CameraSource* s, uint8_t* out, size_t cap) {
   }
   struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP};
   if (ctl(s->fd, VIDIOC_DQBUF, &b) < 0) return errno == EAGAIN ? 0 : capture_error("VIDIOC_DQBUF");
+  *bad_buffer = (b.flags & V4L2_BUF_FLAG_ERROR) != 0;
   if (b.index >= s->count || b.bytesused > s->buffers[b.index].size || b.bytesused > cap) {
     errno = EMSGSIZE;
     return capture_error("buffer validation");
   }
-  if ((b.flags & V4L2_BUF_FLAG_ERROR) && !s->reported_buffer_error) {
+  if (*bad_buffer && !s->reported_buffer_error) {
     fprintf(stderr, "Camera capture driver flagged a bad buffer: sequence=%u bytes=%u\n",
             b.sequence, b.bytesused);
     s->reported_buffer_error = 1;
