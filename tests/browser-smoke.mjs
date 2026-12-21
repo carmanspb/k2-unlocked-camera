@@ -112,7 +112,6 @@ try {
 
 async function browserCheck(base, source, changing, options = {}) {
     const peers = [];
-    const capacitySockets = [];
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     async function until(predicate, label, timeout = 10000) {
         const end = performance.now() + timeout;
@@ -315,30 +314,18 @@ async function browserCheck(base, source, changing, options = {}) {
             return {clients: options.clients, seconds: options.holdSeconds, viewers: progress, ice_paths: peers.filter(p=>p.bridge).map(p=>p.session?.ice)};
         }
         await Promise.all([connect(), connect()]);
-        // Add the third viewer after capture is already running.
+        // Fill the remaining slots after capture is already running.
+        const capacity = (await (await fetch(new URL('api/status', base))).json()).max_viewers;
         await pause(1000);
-        await connect();
+        for (let i = peers.length; i < capacity; i++) await connect();
         const state = await (await fetch(new URL('api/streams', base))).json();
         const current = state[source];
         const active = current.producers;
-        if (active.length !== 1 || current.consumers.length !== 3) throw new Error('Three viewers did not share one producer');
-        const capacity = (await (await fetch(new URL('api/status', base))).json()).max_viewers;
-        for (let i = 3; i < capacity; i++) {
-            const endpoint = new URL('api/ws?src=' + source, base);
-            endpoint.protocol = 'ws:';
-            const ws = new WebSocket(endpoint);
-            capacitySockets.push(ws);
-            await until(() => ws.readyState === WebSocket.OPEN, 'capacity test socket');
-        }
-        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === capacity,
-                    'all viewer slots reserved');
+        if (active.length !== 1 || current.consumers.length !== capacity) throw new Error('Viewers did not share one producer at capacity');
         const rejected = await fetch(new URL('api/webrtc?src=' + source, base), {
             method:'POST', body:peers[0].pc.localDescription.sdp
         });
         if (rejected.status !== 503) throw new Error('Viewer beyond configured limit was not rejected');
-        for (const ws of capacitySockets.splice(0)) ws.close();
-        await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 3,
-                    'capacity test sockets released');
         const first = await snapshot();
         await pause(1100);
         const second = await snapshot();
@@ -349,20 +336,19 @@ async function browserCheck(base, source, changing, options = {}) {
         if (options.bridgeMode) {
             // Simulate bridge process loss without closing its remote viewer first.
             peers[0].ws.close();
-            await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === 2,
+            await until(async () => (await (await fetch(new URL('api/status', base))).json()).viewers === capacity - 1,
                         'bridge disconnect released its media session');
         }
         await close(peers[0]);
         const remaining = peers.slice(1);
         for (let i = 0; i < remaining.length; i++) await decoded(remaining[i], decodedFrames[i + 1] + 5);
         const replacement = await connect();
-        const result = {browser: 'Chrome', simultaneous_viewers: 3, shared_producers: 1, viewer_limit: true, signaling: options.bridgeMode ? 'bridge-and-direct-websocket' : options.httpMode ? 'http' : 'websocket',
+        const result = {browser: 'Chrome', simultaneous_viewers: capacity, shared_producers: 1, viewer_limit: true, signaling: options.bridgeMode ? 'bridge-and-direct-websocket' : options.httpMode ? 'http' : 'websocket',
             decoded_frames: decodedFrames, late_join: true, reconnect: true,
             snapshot_ms: [first.milliseconds, second.milliseconds],
             replacement_frames: await frames(replacement)};
         return result;
     } finally {
-        for (const ws of capacitySockets) ws.close();
         await Promise.all(peers.map(close));
     }
 }

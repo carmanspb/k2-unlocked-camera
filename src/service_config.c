@@ -29,7 +29,7 @@ static int parse_config(ServiceConfig* c, char* text) {
       {"height", NULL, 0, &c->height, 16, 4096},
       {"fps", NULL, 0, &c->fps, 1, 30},
       {"ice_port", NULL, 0, &c->ice_port, 1024, 65535},
-      {"max_viewers", NULL, 0, &c->max_viewers, 1, 3},
+      {"max_viewers", NULL, 0, &c->max_viewers, 1, 4},
   };
   int section = 0;
   char* next;
@@ -78,7 +78,7 @@ int config_load(ServiceConfig* c, int argc, char** argv) {
                        .height = 1080,
                        .fps = 15,
                        .ice_port = 8555,
-                       .max_viewers = 3};
+                       .max_viewers = 4};
   const char* file = NULL;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--help")) {
