@@ -97,7 +97,7 @@ static int test_cache(void) {
 static int test_config(void) {
   ServiceConfig c;
   char* args[] = {"camera"};
-  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 && c.max_viewers == 3 &&
+  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 && c.max_viewers == 4 &&
         !strcmp(c.device, "/dev/video0"));
   char path[] = "/tmp/k2-camera-config-XXXXXX";
   int fd = mkstemp(path);
@@ -117,17 +117,17 @@ static int test_config(void) {
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("[camera]\nmax_viewers = 4\n", f);
+  fputs("[camera]\nmax_viewers = 5\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("[camera]\nice_port = 65533\nmax_viewers = 3\n", f);
+  fputs("[camera]\nice_port = 65532\nmax_viewers = 4\n", f);
   fclose(f);
   CHECK(!config_load(&c, 3, load));
   f = fopen(path, "w");
   CHECK(f);
-  fputs("[camera]\nice_port = 65534\nmax_viewers = 3\n", f);
+  fputs("[camera]\nice_port = 65533\nmax_viewers = 4\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");

@@ -106,28 +106,28 @@ def main():
                         "-show_entries", "frame=key_frame", "-of", "json", "-"], input=frame)
                     assert [f["key_frame"] for f in json.loads(result)["frames"]] == [1]
                 wait(lambda: not status()["capture_active"], "keyframe capture release")
-                assert status()["max_viewers"] == 3
+                assert status()["max_viewers"] == 4
                 with request("api/capabilities") as response:
                     capabilities = json.load(response)
                     assert capabilities["version"] == 1 and capabilities["answerer"]
                     assert not capabilities["offerer"] and capabilities["local_turn"] and capabilities["ice_config_version"] == 1
                 with contextlib.ExitStack() as slots:
-                    for _ in range(3):
+                    for _ in range(4):
                         viewer = slots.enter_context(
                             socket.create_connection(("127.0.0.1", http), timeout=5)
                         )
                         viewer.sendall(WEBSOCKET_UPGRADE)
                         assert b" 101 " in viewer.recv(4096)
-                    wait(lambda: status()["viewers"] == 3, "three reserved viewers")
+                    wait(lambda: status()["viewers"] == 4, "four reserved viewers")
                     with socket.create_connection(("127.0.0.1", http), timeout=5) as rejected:
                         rejected.sendall(WEBSOCKET_UPGRADE)
                         reply = rejected.recv(4096)
-                        while b"3 of 3 slots in use" not in reply:
+                        while b"4 of 4 slots in use" not in reply:
                             more = rejected.recv(4096)
                             assert more, reply
                             reply += more
                         assert b" 101 " in reply and b'"type":"error"' in reply
-                    assert status()["viewers"] == 3
+                    assert status()["viewers"] == 4
                 wait(lambda: status()["viewers"] == 0, "viewer slot release")
                 # An idle signaling connection must expire without retaining a worker.
                 with socket.create_connection(("127.0.0.1", http), timeout=25) as idle:

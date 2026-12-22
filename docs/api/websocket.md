@@ -2,7 +2,7 @@
 
 The camera service owns capture, H.264 passthrough, snapshots, ICE, DTLS-SRTP and media delivery. The Creality bridge translates Creality signaling envelopes and owns its authenticated cloud connection. Media packets travel between the camera service and the viewer, without passing through the bridge process.
 
-One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is three viewers, including Creality Cloud sessions and playing RTSP consumers. The camera device and snapshot requests do not consume viewer slots. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
+One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is four viewers, including Creality Cloud sessions and playing RTSP consumers. The camera device and snapshot requests do not consume viewer slots. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
 
 ## Discover capabilities
 
