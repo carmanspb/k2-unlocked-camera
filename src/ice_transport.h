@@ -25,6 +25,7 @@ int k2_ice_send(void*, const uint8_t*, int);
 int k2_ice_recv(void*, uint8_t*, int);
 int k2_ice_ready(void*);
 int k2_ice_candidate(K2Ice*, const char*);
+unsigned k2_ice_host_port(K2Ice*);
 int k2_ice_local_candidate(K2Ice*, char*, unsigned);
 const char* k2_ice_error(K2Ice*);
 cJSON* k2_ice_status(K2Ice*);

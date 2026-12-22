@@ -41,6 +41,93 @@ def udp_ports():
     raise RuntimeError("No free test UDP ports")
 
 
+def check_cloud_slot(binary, root):
+    local, cloud = port(), port()
+    while cloud == local:
+        cloud = port()
+    config = root / "reservation.cfg"
+    config.write_text(f"[camera]\nlisten = 127.0.0.1:{local}\nrtsp_listen =\n"
+                      f"max_viewers = 3\ncloud_viewer_port = {cloud}\n")
+    service = subprocess.Popen([str(binary), "-c", str(config)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def wait_counts(total, occupied, cloud_slots, print_slots):
+        expected = (total, occupied, cloud_slots, print_slots)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{local}/api/status", timeout=1) as response:
+                    state = json.load(response)
+                actual = tuple(state[field] for field in ("total_max_viewers", "viewers", "cloud_slots", "print_slots"))
+                if actual == expected:
+                    assert state["max_viewers"] == state["local_max_viewers"] == 3
+                    slots = state["viewer_slots"]
+                    assert sum(pool["viewers"] for pool in slots.values()) == occupied
+                    assert sum(pool["in_use"] for pool in slots.values()) == occupied
+                    assert sum(pool["max_viewers"] for pool in slots.values()) == total
+                    assert sum(pool["available"] for pool in slots.values()) == state["available_viewers"]
+                    assert slots["creality_cloud"]["max_viewers"] == cloud_slots
+                    assert slots["creality_print"]["max_viewers"] == print_slots
+                    for pool in slots.values():
+                        assert pool["available"] == max(0, pool["max_viewers"] - pool["in_use"])
+                    return slots
+            except OSError:
+                actual = None
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Expected viewer counts {expected}, got {actual}")
+            time.sleep(.05)
+
+    def connect(stack, listener, path=b"/api/ws?src=chamber", expected=None):
+        viewer = stack.enter_context(socket.create_connection(("127.0.0.1", listener), timeout=3))
+        viewer.sendall(WEBSOCKET_UPGRADE.replace(b"/api/ws?src=chamber", path, 1))
+        reply = viewer.recv(4096)
+        assert b" 101 " in reply
+        if expected:
+            while expected not in reply:
+                more = viewer.recv(4096)
+                assert more, reply
+                reply += more
+        return viewer
+
+    try:
+        wait_counts(3, 0, 0, 0)
+        with contextlib.ExitStack() as overflow:
+            connect(overflow, cloud, b"/api/bridge/cloud")
+            connect(overflow, cloud)
+            connect(overflow, cloud)
+            slots = wait_counts(4, 2, 1, 0)
+            assert slots["regular"] == {"viewers": 0, "in_use": 1, "max_viewers": 3, "available": 2}
+            assert slots["creality_cloud"] == {"viewers": 2, "in_use": 1, "max_viewers": 1, "available": 0}
+        wait_counts(3, 0, 0, 0)
+        with contextlib.ExitStack() as viewers:
+            for _ in range(3):
+                connect(viewers, local)
+            connect(viewers, local, expected=b"3 of 3 slots in use")
+            connect(viewers, cloud, expected=b"Creality viewer slot is disabled")
+            with contextlib.ExitStack() as cloud_connections:
+                connect(cloud_connections, cloud, b"/api/bridge/cloud")
+                wait_counts(4, 3, 1, 0)
+                connect(cloud_connections, cloud)
+                wait_counts(4, 4, 1, 0)
+                with contextlib.ExitStack() as print_connections:
+                    connect(print_connections, cloud, b"/api/bridge/print")
+                    wait_counts(5, 4, 1, 1)
+                    connect(print_connections, cloud, b"/api/print/ws?src=chamber")
+                    wait_counts(5, 5, 1, 1)
+                    connect(print_connections, cloud, expected=b"5 of 5 slots in use")
+                wait_counts(4, 4, 1, 0)
+            wait_counts(3, 3, 0, 0)
+            with contextlib.ExitStack() as print_only:
+                connect(print_only, cloud, b"/api/bridge/print")
+                wait_counts(4, 3, 0, 1)
+                connect(print_only, cloud, b"/api/print/ws?src=chamber")
+                wait_counts(4, 4, 0, 1)
+            wait_counts(3, 3, 0, 0)
+    finally:
+        service.terminate()
+        service.wait(timeout=10)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=pathlib.Path, required=True)
@@ -49,6 +136,7 @@ def main():
     binary = args.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="k2-native-smoke-") as folder:
         root = pathlib.Path(folder)
+        check_cloud_slot(binary, root)
         fixture = root / "source.h264"
         subprocess.run([
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -192,6 +280,11 @@ def main():
                         subprocess.run(["node", str(browser), "--url", base, "--bridge", "--ice-config", str(ice_config),
                                         "--relay-only", "--hold-seconds", "6", "--clients", "3"], check=True, timeout=60)
                         wait(lambda: not status()["viewers"] and not status()["capture_active"], "relay capture release")
+                        # The TURN fixture still holds the previous allocations.
+                        # Reopening the camera viewer needs a fresh UDP port.
+                        subprocess.run(["node", str(browser), "--url", base, "--bridge", "--ice-config", str(ice_config),
+                                        "--relay-only", "--hold-seconds", "3", "--clients", "1"], check=True, timeout=60)
+                        wait(lambda: not status()["viewers"] and not status()["capture_active"], "relay reconnect release")
                         invalid = json.loads(ice_config.read_text())
                         invalid["iceServers"][0]["credential"] = "incorrect-fixture-password"
                         ice_config.write_text(json.dumps(invalid))
