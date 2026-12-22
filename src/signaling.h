@@ -14,5 +14,6 @@ int signaling_candidate(const char*);
 void k2_peer_external_transport(PeerConnection*, void*, int, int (*)(void*, const uint8_t*, int),
                                 int (*)(void*, uint8_t*, int), int (*)(void*));
 int k2_peer_ice_ready(PeerConnection*);
+void k2_peer_on_rtcp(PeerConnection*, void (*)(void*));
 extern int k2_peer_socket_fd(PeerConnection*);
 #endif

@@ -30,6 +30,7 @@ static int parse_config(ServiceConfig* c, char* text) {
       {"fps", NULL, 0, &c->fps, 1, 30},
       {"ice_port", NULL, 0, &c->ice_port, 1024, 65535},
       {"max_viewers", NULL, 0, &c->max_viewers, 1, 4},
+      {"cloud_viewer_port", NULL, 0, &c->cloud_viewer_port, 0, 65535},
   };
   int section = 0;
   char* next;
@@ -66,7 +67,9 @@ static int parse_config(ServiceConfig* c, char* text) {
       *field->number = (unsigned)n;
     }
   }
-  return section && c->ice_port + c->max_viewers - 1 <= 65535 ? 0 : -1;
+  if (c->cloud_viewer_port && c->cloud_viewer_port < 1024) return -1;
+  unsigned slots = c->max_viewers + (c->cloud_viewer_port ? 2 : 0);
+  return section && c->ice_port + slots - 1 <= 65535 ? 0 : -1;
 }
 
 int config_load(ServiceConfig* c, int argc, char** argv) {

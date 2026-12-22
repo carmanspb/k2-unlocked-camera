@@ -99,6 +99,8 @@ The `ice` object reports `state` (ICE engine state), `local_candidate_type` and 
 | `transport_failed` | Other peer transport failure. |
 | `connection_closed` | The transport closed, including consent loss. |
 
+For each WebRTC viewer release, the camera system log records the reason, remaining viewer count, and elapsed times since reservation, connection, last authenticated RTCP packet, and transport failure or close detection. A time of `-1` means that event was not observed. RTCP indicates feedback from the remote endpoint and does not confirm that it displayed a frame. These timings are diagnostic and do not change the release policy.
+
 Explicit client close and network failure may produce only a socket close. Treat closure as final, release the corresponding Creality session, and negotiate a replacement if requested.
 
 ## Close and recover
