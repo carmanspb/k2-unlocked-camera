@@ -71,7 +71,6 @@ static int worker_start(const char* exe) {
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
   posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
-  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
   posix_spawn_file_actions_addclose(&actions, input[1]);
   posix_spawn_file_actions_addclose(&actions, output[0]);
   char* args[] = {(char*)exe, "--server", NULL};
@@ -81,6 +80,7 @@ static int worker_start(const char* exe) {
   close(input[0]);
   close(output[1]);
   if (spawned) {
+    fprintf(stderr, "Camera snapshot helper spawn failed: %s\n", strerror(spawned));
     close(input[1]);
     close(output[0]);
     return -1;
@@ -105,23 +105,35 @@ static int worker_start(const char* exe) {
 }
 
 static int worker_transfer(int fd, uint8_t* bytes, size_t size, int writing, uint64_t deadline) {
+  const char* failure = "deadline exceeded";
   while (size && monotonic_ms() < deadline) {
     struct pollfd p = {.fd = fd, .events = writing ? POLLOUT : POLLIN};
     int timeout = (int)(deadline - monotonic_ms());
     if (timeout < 0) break;
-    if (poll(&p, 1, timeout) < 0) {
+    int ready = poll(&p, 1, timeout);
+    if (ready < 0) {
       if (errno == EINTR) continue;
+      failure = strerror(errno);
       break;
     }
-    if (p.revents & (POLLERR | POLLNVAL)) break;
+    if (!ready) break;
+    if (p.revents & (POLLERR | POLLNVAL)) {
+      failure = "pipe error";
+      break;
+    }
     ssize_t n = writing ? write(fd, bytes, size) : read(fd, bytes, size);
     if (n > 0) {
       bytes += n;
       size -= (size_t)n;
-    } else if (n == 0 || (errno != EAGAIN && errno != EINTR))
+    } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+      failure = n == 0 ? "unexpected EOF" : strerror(errno);
       break;
+    }
   }
-  return size ? -1 : 0;
+  if (!size) return 0;
+  fprintf(stderr, "Camera snapshot helper %s failed: %s (%zu bytes remaining)\n",
+          writing ? "input" : "output", failure, size);
+  return -1;
 }
 
 static int snapshot_server(const char* exe, const uint8_t* h264, size_t size, unsigned frames,

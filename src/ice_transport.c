@@ -20,7 +20,7 @@ struct K2Ice {
   pthread_mutex_t mutex;
   _Atomic int state, done;
   _Atomic unsigned dropped, send_errors, remote_candidates, relay_candidates;
-  unsigned read, count, candidate_read, candidate_count;
+  unsigned read, count, candidate_read, candidate_count, host_port;
   int end_sent, relay_only, remote_done;
   struct {
     unsigned size;
@@ -158,6 +158,11 @@ static void candidate(juice_agent_t* agent, const char* value, void* data) {
   if (!strncmp(value, "a=", 2)) value += 2;
   if (strstr(value, " typ relay")) atomic_fetch_add(&ice->relay_candidates, 1);
   pthread_mutex_lock(&ice->mutex);
+  if (!ice->host_port && strstr(value, " typ host")) {
+    unsigned port;
+    if (sscanf(value, "%*s %*u %*s %*u %*s %u", &port) == 1 && port && port <= UINT16_MAX)
+      ice->host_port = port;
+  }
   if (ice->candidate_count < CANDIDATES && strlen(value) < sizeof(ice->candidates[0])) {
     unsigned slot = (ice->candidate_read + ice->candidate_count++) % CANDIDATES;
     strcpy(ice->candidates[slot], value);
@@ -304,6 +309,12 @@ int k2_ice_candidate(K2Ice* ice, const char* value) {
   int result = juice_add_remote_candidate(ice->agent, line);
   if (result == 0) atomic_fetch_add(&ice->remote_candidates, 1);
   return result == JUICE_ERR_IGNORED ? 0 : result < 0 ? -1 : 0;
+}
+unsigned k2_ice_host_port(K2Ice* ice) {
+  pthread_mutex_lock(&ice->mutex);
+  unsigned port = ice->host_port;
+  pthread_mutex_unlock(&ice->mutex);
+  return port;
 }
 int k2_ice_local_candidate(K2Ice* ice, char* out, unsigned cap) {
   int present = 0;

@@ -99,3 +99,27 @@
 +  return pc->agent.external_data ? pc->agent.external_ready(pc->agent.external_data) > 0
 +                                 : pc->agent.selected_pair != NULL;
 +}
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -20,6 +20,7 @@
+   }
+ 
+ struct PeerConnection {
++  void (*on_rtcp)(void*);
+   PeerConfiguration config;
+   PeerConnectionState state;
+   Agent agent;
+@@ -324,6 +325,7 @@
+         if (rtcp_probe(pc->agent_buf, pc->agent_ret)) {
+           LOGD("Got RTCP packet");
+           if (dtls_srtp_decrypt_rtcp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret)) break;
++          if (pc->on_rtcp) pc->on_rtcp(pc->config.user_data);
+           peer_connection_incoming_rtcp(pc, pc->agent_buf, pc->agent_ret);
+ 
+         } else if (dtls_srtp_probe(pc->agent_buf)) {
+@@ -672,3 +674,5 @@
+   return pc->agent.external_data ? pc->agent.external_ready(pc->agent.external_data) > 0
+                                  : pc->agent.selected_pair != NULL;
+ }
++
++void k2_peer_on_rtcp(PeerConnection* pc, void (*callback)(void*)) { pc->on_rtcp = callback; }

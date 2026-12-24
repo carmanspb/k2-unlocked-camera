@@ -97,46 +97,58 @@ static int test_cache(void) {
 static int test_config(void) {
   ServiceConfig c;
   char* args[] = {"camera"};
-  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 && c.max_viewers == 3 &&
+  CHECK(!config_load(&c, 1, args) && c.fps == 15 && c.width == 1920 && c.max_viewers == 4 &&
         !strcmp(c.device, "/dev/video0"));
   char path[] = "/tmp/k2-camera-config-XXXXXX";
   int fd = mkstemp(path);
   CHECK(fd >= 0);
-  const char* json = "{\"fps\":30,\"width\":1280,\"height\":720,\"max_viewers\":3}";
-  CHECK(write(fd, json, strlen(json)) == (ssize_t)strlen(json));
+  const char* cfg =
+      "# comment\r\n[camera]\r\nrtsp_listen =\nfps = 30\nwidth = 1280\nheight = 720\nmax_viewers = "
+      "3\n";
+  CHECK(write(fd, cfg, strlen(cfg)) == (ssize_t)strlen(cfg));
   close(fd);
   char* load[] = {"camera", "-c", path};
-  CHECK(!config_load(&c, 3, load) && c.fps == 30 && c.height == 720 && c.max_viewers == 3);
+  CHECK(!config_load(&c, 3, load) && !c.rtsp_listen[0] && c.fps == 30 && c.height == 720 &&
+        c.max_viewers == 3);
   FILE* f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"fps\":31}", f);
+  fputs("[camera]\nfps = 31\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"max_viewers\":4}", f);
+  fputs("[camera]\nmax_viewers = 5\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"ice_port\":65533,\"max_viewers\":3}", f);
+  fputs("[camera]\nice_port = 65532\nmax_viewers = 4\n", f);
   fclose(f);
   CHECK(!config_load(&c, 3, load));
   f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"ice_port\":65534,\"max_viewers\":3}", f);
+  fputs("[camera]\nice_port = 65533\nmax_viewers = 4\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"ice_address\":\"192.0.2.123\"}", f);
+  fputs("[camera]\nice_address = 192.0.2.123\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
   f = fopen(path, "w");
   CHECK(f);
-  fputs("{\"fps\":true}", f);
+  fputs("[camera]\nfps = True\n", f);
   fclose(f);
   CHECK(config_load(&c, 3, load) < 0);
+  const char* invalid[] = {"{\"fps\":15}", "fps=15", "[camera]\nfps=15\nfps=16",
+                           "[camera]\n[camera]", "[camera]\nfps=15.0"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    f = fopen(path, "w");
+    CHECK(f);
+    fputs(invalid[i], f);
+    fclose(f);
+    CHECK(config_load(&c, 3, load) < 0);
+  }
   unlink(path);
   return 0;
 }

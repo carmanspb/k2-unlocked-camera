@@ -2,7 +2,7 @@
 
 The camera service owns capture, H.264 passthrough, snapshots, ICE, DTLS-SRTP and media delivery. The Creality bridge translates Creality signaling envelopes and owns its authenticated cloud connection. Media packets travel between the camera service and the viewer, without passing through the bridge process.
 
-One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is three viewers, including Creality Cloud sessions and playing RTSP consumers. The camera device and snapshot requests do not consume viewer slots. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
+One capture and encoded source serve viewers using the same configured profile. Each WebRTC viewer has a separate transport and encryption context. Direct Fluidd and Mainsail connections remain independent of the bridge. The default shared limit is four viewers, including Creality Cloud sessions and playing RTSP consumers. The camera device and snapshot requests do not consume viewer slots. K2 defaults are 1080p / 15 FPS; select a native camera mode for local development.
 
 ## Discover capabilities
 
@@ -98,6 +98,8 @@ The `ice` object reports `state` (ICE engine state), `local_candidate_type` and 
 | `ice_failed` | The full ICE engine failed. |
 | `transport_failed` | Other peer transport failure. |
 | `connection_closed` | The transport closed, including consent loss. |
+
+For each WebRTC viewer release, the camera system log records the reason, remaining viewer count, and elapsed times since reservation, connection, last authenticated RTCP packet, and transport failure or close detection. A time of `-1` means that event was not observed. RTCP indicates feedback from the remote endpoint and does not confirm that it displayed a frame. These timings are diagnostic and do not change the release policy.
 
 Explicit client close and network failure may produce only a socket close. Treat closure as final, release the corresponding Creality session, and negotiate a replacement if requested.
 

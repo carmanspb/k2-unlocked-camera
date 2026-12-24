@@ -45,9 +45,14 @@ Feature support does not mean a relay is configured or selected. Supply session 
 | `srtp_backend` | String | `openssl` or `portable` |
 | `viewers` | Integer | Reserved WebRTC sessions plus playing RTSP consumers. |
 | `max_viewers` | Integer | Configured shared viewer limit. Snapshot requests use separate workers. |
+| `total_max_viewers` | Integer | Configured shared viewer limit plus one slot for each active Creality service. |
+| `available_viewers` | Integer | Free slots across the shared and dedicated pools. |
+| `viewer_slots` | Object | Breakdown for `regular`, `creality_cloud`, and `creality_print`. Each entry reports `viewers`, `in_use`, `max_viewers`, and `available`. |
 | `capture_active` | Boolean | Whether the shared source is open. |
 | `frames` | Integer | Captured frame counter for this process lifetime; resets on restart. |
 | `width`, `height`, `fps` | Integer | Configured capture dimensions and frame rate. |
+
+In the breakdown, `viewers` counts viewers by source and `in_use` counts occupied slots in that pool. A Creality viewer beyond its dedicated slot uses a shared slot, so it counts as a Creality viewer and increases `regular.in_use`. A disabled Creality service has zero dedicated slots and zero dedicated availability.
 
 A viewer count above zero does not prove ICE, DTLS or decoding completed. The source opens for connected consumers and snapshot work.
 

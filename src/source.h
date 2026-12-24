@@ -6,6 +6,7 @@
 #define K2_FRAME_MAX (2 * 1024 * 1024)
 typedef struct {
   int fd;
+  int reported_buffer_error;
   unsigned width, height, fps, count;
   struct {
     void* data;
@@ -21,6 +22,6 @@ int source_open(CameraSource*, const char* device, const char* fixture, unsigned
 void source_close(CameraSource*);
 void source_keyframe(CameraSource*);
 // Copies one access unit; zero means not ready, negative means capture error.
-int source_read(CameraSource*, uint8_t*, size_t);
+int source_read(CameraSource*, uint8_t*, size_t, int* bad_buffer);
 int h264_has(const uint8_t*, size_t, unsigned type);
 #endif
