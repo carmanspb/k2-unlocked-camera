@@ -201,12 +201,17 @@ static Viewer* reserve_peer(const struct mg_connection* ws, ViewerRole role) {
 static int answer_peer(Viewer* v, const struct mg_connection* connection, const char* offer,
                        size_t size, char* answer, size_t cap) {
   if (v->pc) return -1;
-  const char* remote = mg_get_request_info(connection)->remote_addr;
+  const struct mg_request_info* request = mg_get_request_info(connection);
+  const char* remote = request->remote_addr;
   struct in_addr remote_address;
   int loopback = inet_pton(AF_INET, remote, &remote_address) == 1 &&
                  (ntohl(remote_address.s_addr) >> 24) == 127;
   char addresses[K2_NETWORK_ADDRESSES][16];
-  int count = network_addresses(addresses, loopback);
+  int count = v->role == VIEWER_LOCAL && !v->configured
+                  ? network_local_addresses(addresses, remote, request->server_addr,
+                                            mg_get_header(connection, "Host"),
+                                            mg_get_header(connection, "X-Real-IP"))
+                  : network_addresses(addresses, loopback);
   if (count <= 0) return -1;
   PeerConfiguration config = {.video_codec = CODEC_H264,
                               .audio_codec = CODEC_NONE,

@@ -72,7 +72,7 @@ The NV12 route uses the same fresh-frame selection and resize, then returns 345,
 
 Send the viewer's offer as an `application/sdp` body with a known positive `Content-Length`, up to 32768 bytes. A complete offer with reachable candidates is needed; this endpoint has no PATCH/trickle or ICE-server configuration operation.
 
-The `201` body is the SDP answer. Its `Location` is `/api/webrtc/<id>`; retain it and DELETE it when the viewer leaves. IDs are process-local, not persistent identifiers.
+The `201` body is the SDP answer. It uses the same passive local host candidate selection as the [WebSocket API](websocket.md). Its `Location` is `/api/webrtc/<id>`; retain it and DELETE it when the viewer leaves. IDs are process-local, not persistent identifiers.
 
 | Status | Meaning |
 | --- | --- |
