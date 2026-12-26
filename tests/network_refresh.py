@@ -8,7 +8,13 @@ import sys
 import tempfile
 import time
 import urllib.request
-from service_smoke import port, udp_ports
+from service_smoke import non_loopback_address, port, udp_ports
+
+
+def host_candidates(answer):
+    return [line.split()[4] for line in answer.splitlines()
+            if line.startswith('a=candidate:') and ' typ host' in line]
+
 
 binary, fixture = map(pathlib.Path, sys.argv[1:])
 with tempfile.TemporaryDirectory(prefix='k2-network-refresh-') as directory:
@@ -46,17 +52,44 @@ with tempfile.TemporaryDirectory(prefix='k2-network-refresh-') as directory:
                      'a=ice-ufrag:fixture\r\na=ice-pwd:fixturePassword123456789012\r\n'
                      f'a=fingerprint:sha-256 {fingerprint}\r\na=setup:actpass\r\n'
                      'a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n').encode()
-            for expected, stale in [('192.0.2.10', '192.0.2.99'), ('192.0.2.99', '192.0.2.10')]:
-                address.write_text(expected + '\n')
-                with opener.open(urllib.request.Request(base + '/api/webrtc?src=chamber',
-                                  data=offer, headers={'Content-Type': 'application/sdp'}), timeout=3) as response:
+            def negotiate(origin, headers=None):
+                request = urllib.request.Request(origin + '/api/webrtc?src=chamber', data=offer,
+                    headers={'Content-Type': 'application/sdp', **(headers or {})})
+                with opener.open(request, timeout=3) as response:
                     assert response.status == 201
                     answer = response.read().decode()
                     location = response.headers['Location']
-                    assert f' {expected} ' in answer and f' {stale} ' not in answer
-                    assert ' 0.0.0.0 ' not in answer
-                with opener.open(urllib.request.Request(base + location, method='DELETE'), timeout=3):
+                with opener.open(urllib.request.Request(origin + location, method='DELETE'),
+                                 timeout=3):
                     pass
+                return host_candidates(answer)
+
+            for expected, stale in [('192.0.2.10', '192.0.2.99'), ('192.0.2.99', '192.0.2.10')]:
+                address.write_text(expected + '\n')
+                candidates = negotiate(base)
+                assert expected in candidates and stale not in candidates
+                assert '0.0.0.0' not in candidates and '127.0.0.1' in candidates
+
+            # Unknown proxy/destination keeps usable LAN addresses but does not
+            # disclose the IPv4 loopback of a known remote nginx client.
+            address.write_text('192.0.2.10\n198.51.100.20\n')
+            assert negotiate(base, {'Host': 'printer.local',
+                                    'X-Real-IP': '10.8.0.2'}) == ['192.0.2.10', '198.51.100.20']
+            assert negotiate(base, {'Host': 'printer.local',
+                                    'X-Real-IP': 'invalid'}) == ['192.0.2.10', '198.51.100.20',
+                                                                 '127.0.0.1']
+
+            # Actual TCP destination and UDP route source agree for this host's
+            # non-loopback address. Synthetic second interface must not leak
+            # in either direct or nginx-style signaling. No external packets.
+            local = non_loopback_address()
+            if local:
+                address.write_text(f'192.0.2.10\n{local}\n')
+                assert negotiate(f'http://{local}:{http}', {'Host': '192.0.2.10',
+                              'X-Real-IP': '192.0.2.100'}) == [local]
+                assert negotiate(base, {'Host': f'{local}:{http}', 'X-Real-IP': local}) == [local]
+            else:
+                print('No non-loopback interface; direct/proxy route agreement covered by unit test')
             with opener.open(base + '/api/status', timeout=3) as response:
                 state = json.load(response)
                 assert not state['viewers'] and not state['capture_active']

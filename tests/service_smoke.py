@@ -2,11 +2,13 @@
 """Isolated native service checks using generated H264; no physical camera."""
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 import pathlib
 import random
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -19,6 +21,24 @@ WEBSOCKET_UPGRADE = (
     b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
     b"Sec-WebSocket-Version: 13\r\n\r\n"
 )
+
+
+def non_loopback_address():
+    # Query only this host's interfaces; no DNS, packets or external network.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for _, name in socket.if_nameindex():
+            try:
+                request = struct.pack('256s', name.encode())
+                flags = struct.unpack_from('H', fcntl.ioctl(sock.fileno(), 0x8913, request), 16)[0]
+                if (flags & 0x41) != 0x41 or flags & 0x08:  # IFF_UP, IFF_RUNNING, IFF_LOOPBACK
+                    continue
+                data = fcntl.ioctl(sock.fileno(), 0x8915, request)
+                ip = socket.inet_ntoa(data[20:24])
+                if not ip.startswith('127.') and ip != '0.0.0.0':
+                    return ip
+            except OSError:
+                continue
+    return None
 
 
 def port():
@@ -265,6 +285,16 @@ def main():
                         subprocess.run(["node", str(browser), "--url", base,
                                         "--expect-changing-frames", *mode], check=True, timeout=60)
                         wait(lambda: not status()["viewers"] and not status()["capture_active"], "browser capture release")
+                    # Exercise the narrowed candidate over a real non-loopback
+                    # TCP destination; localhost alone exercises the fallback.
+                    local = non_loopback_address()
+                    if local:
+                        subprocess.run(["node", str(browser), "--url", f"http://{local}:{http}/",
+                                        "--allow-network", "--expect-changing-frames"], check=True, timeout=60)
+                        wait(lambda: not status()["viewers"] and not status()["capture_active"],
+                             "direct network browser capture release")
+                    else:
+                        print("No non-loopback interface; direct browser test skipped")
                     # Prove camera-side TURN media, not just successful allocation.
                     relay = subprocess.Popen([str(binary.with_name("turn-fixture"))],
                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
